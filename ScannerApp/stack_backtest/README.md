@@ -425,6 +425,63 @@ and frequency trade off against each other roughly one-for-one, while `cf` —
 the thing that would have to improve for the trade-off to be worth making —
 barely moves.
 
+## Weekly: the best result here, and what it is not
+
+`--timeframe 1wk` trades the weekly series, 776 bars per symbol derived from the
+daily cache, 577 with a full 200-week SMA. A 200-week average needs ~3.9 years,
+so usable signals effectively start in 2016 — a ten-year test, not fifteen.
+
+Weekly bars are stamped with their **Monday**. Both period CPRs therefore
+resolve to the week before, and the daily CPR to the Friday before — all three
+knowable before the week being traded opened, which is more conservative than
+the daily board rather than less.
+
+**Marubozu ≥0.7, stop below the marubozu low, 3% target, no cluster filter:**
+
+| | value |
+|---|---|
+| trades | 3,113 — **4.0 per week** |
+| win rate | 70.2% |
+| expectancy | **+0.045R** |
+| t | **+2.83** |
+| profit factor | **1.12** |
+| net | +876% |
+| median hold | **1 week** |
+| halves | +0.032R (PF 1.07) / +0.057R (PF 1.17) |
+
+Both out-of-sample halves positive, significance on the full sample, and the
+trade rate lands exactly on the 4–5 a week asked for. By era: flat in 2012–2016
+(sparse, SMA warming), **+0.090R at t = +2.78** in 2017–2020, **+0.057R at
+t = +2.09** in 2021–2023, **flat at PF 1.02** in 2024–2026. Unlike the daily
+configuration it is not *negative* in the current regime, merely flat.
+
+Tightening the cluster raises the per-trade figures and destroys the sample, as
+everywhere else: ≤5% gives PF 1.95 on 61 trades at t = +1.79 — 0.08 trades a
+week, not measurable.
+
+### Three reasons not to size up on it
+
+**It does not beat a coin flip.** `cf` is −1.4 — the win rate is *below* what the
+geometry alone gives. The positive expectancy comes from the payoff structure
+and gap skew, not from the entry predicting direction.
+
+**30.3% of trades fill on a gap**, lopsidedly: 26% exit by gapping *through* the
+target against 4% through the stop. On weekly bars gaps are large, and a 4:1
+favourable skew is what a rising market looks like rather than what an edge
+looks like. It is also the part least likely to repeat.
+
+**Survivorship is unaddressed and material.** 203 of 218 names qualified, the 15
+excluded being recent listings. A long-only weekly strategy over 2016–2026 on
+today's F&O constituents remains partly a list of known winners.
+
+### What it actually returns
+
++876% summed over 3,113 trades is **+0.28% average per trade**. At four trades a
+week with capital split across four concurrent slots that is roughly **0.3% a
+week**, not 2–3%. Reaching 2–3% weekly needs about ten times this per-trade
+edge; nothing here comes close, and the configurations that *look* like they
+might are the ones with 8 to 60 trades in a decade.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This

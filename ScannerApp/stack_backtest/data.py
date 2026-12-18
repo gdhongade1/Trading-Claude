@@ -60,9 +60,16 @@ HOURLY = "60m"
 DAILY = "1d"
 
 # The timeframes a trade can be taken on. The three CPRs stay daily/weekly/
-# monthly either way — on the daily board the daily CPR comes from the previous
-# session, which is what `d_bull_full` in the scanner registry also uses.
-TRADEABLE = (HOURLY, DAILY)
+# monthly whichever is chosen — on the daily board the daily CPR comes from the
+# previous session, which is what `d_bull_full` in the scanner registry also
+# uses, and `w_bull_full` is the weekly equivalent.
+#
+# Weekly bars are stamped with their MONDAY (bars carry their open time), so a
+# weekly bar's `session` is the start of its week. Both period CPRs therefore
+# resolve to the week before it, and the daily CPR resolves to the Friday
+# before it — all three knowable before the week being traded even opened,
+# which is more conservative than the daily board rather than less.
+TRADEABLE = (HOURLY, DAILY, WEEKLY)
 
 # Enough history to form a 200 SMA with room to trade afterwards, and enough
 # weekly/monthly bars for a CPR to exist at all.

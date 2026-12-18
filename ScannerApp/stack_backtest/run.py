@@ -292,7 +292,8 @@ def main(argv=None) -> int:
     costs = Costs(slippage_pct=args.slippage)
 
     print(f"  cache {cache.root}")
-    label = "hourly" if args.timeframe == dataload.HOURLY else "daily"
+    label = {dataload.HOURLY: "hourly", dataload.DAILY: "daily"}.get(
+        args.timeframe, "weekly")
     gates = [' (crossing only)' if params.require_cross else ' (every bar)']
     if params.require_fast_above_slow and len(params.sma_periods) > 1:
         gates.append(f", {min(params.sma_periods)} SMA above "

@@ -498,6 +498,22 @@ def test_the_entry_signal_is_unchanged_by_later_bars():
             assert a.entry == b.entry
 
 
+# --- timeframes ------------------------------------------------------------- #
+
+def test_the_tradeable_timeframes_are_the_three_boards():
+    assert dataload.TRADEABLE == ("60m", "1d", "1wk")
+
+
+def test_an_unknown_timeframe_raises_rather_than_reading_an_empty_series():
+    """A typo must not look like a symbol with no history."""
+    class Empty:
+        def read(self, symbol, interval):
+            return []
+
+    with pytest.raises(ValueError, match="timeframe must be one of"):
+        dataload.load("TEST", Empty(), timeframe="1mo")
+
+
 # --- the daily CPR map ----------------------------------------------------- #
 
 def test_a_daily_bar_governs_the_next_session_not_its_own():
