@@ -72,6 +72,15 @@ class StackLevels:
     # low" stop means; with a delay it is the bar the levels were taken from,
     # consistent with everything else in here.
     bar_low: float = 0.0
+    # The low of the CROSSING candle specifically - the marubozu, when one is
+    # required. Identical to `bar_low` at the default `entry_delay = 0`; they
+    # part company only when the entry is deliberately held back, and then
+    # "stop below the marubozu's low" has to mean the marubozu's own low rather
+    # than whichever bar happened to signal.
+    crossing_low: float = 0.0
+    # Body as a fraction of the crossing candle's range, 0..1. 1.0 is a candle
+    # with no wick at all.
+    body_frac: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,12 @@ class EntryParams:
     # "tight picture". 0 = off, which is the default because no threshold has
     # been shown to help - see `--max-sma-spread` and the README.
     max_sma_spread_pct: float = 0.0
+    # The crossing candle must be a bullish marubozu: body at least this
+    # fraction of its range, so the wicks together take at most the remainder.
+    # 0 = off. A marubozu breakout is a close at or near the high after an open
+    # at or near the low - conviction through the whole session rather than a
+    # poke above the levels that got sold into.
+    min_body_frac: float = 0.0
     # Skip an entry whose stop sits further than this below it. 0 = off.
     # Relevant here because the median swing low is ~1.8% away and the tail
     # reaches past 5%, where a 1% target is a very poor reward:risk.
@@ -136,6 +151,10 @@ def _low_or_slow_sma(L: StackLevels) -> float | None:
 
 STOPS = {
     "swing_low": lambda L: _below(L.swing_low, L.entry),
+    # "SL below the marubozu low" - the crossing candle's own low. The tightest
+    # stop available here, and the one a breakout trader actually uses: if price
+    # returns below the candle that broke out, the breakout failed.
+    "crossing_low": lambda L: _below(L.crossing_low, L.entry),
     # "Below the crossing candle's low or the 200 SMA, whichever is far."
     "low_or_200": _low_or_slow_sma,
     # The nearer of the two, for contrast - the same two levels read the other
@@ -194,6 +213,32 @@ def fast_above_slow(smas: dict[int, float],
     if fast not in smas or slow not in smas:
         return None
     return smas[fast] > smas[slow]
+
+
+def body_fraction(bar) -> float | None:
+    """Bullish body as a fraction of the bar's range, or None if not bullish.
+
+    1.0 is a candle with no wick at all — opened at its low, closed at its
+    high. A marubozu is this fraction at or above some threshold.
+
+    A bar with zero range (open == high == low == close, which real data does
+    contain on untraded or frozen sessions) returns None rather than 1.0.
+    Dividing by zero range would otherwise call the flattest possible candle a
+    perfect marubozu, which is the exact opposite of what the pattern means.
+    """
+    span = bar.high - bar.low
+    if span <= 0:
+        return None
+    body = bar.close - bar.open
+    if body <= 0:
+        return None          # bearish or doji: not a bullish marubozu
+    return body / span
+
+
+def is_marubozu(bar, min_body_frac: float) -> bool:
+    """Is this a bullish marubozu at the given strictness?"""
+    frac = body_fraction(bar)
+    return frac is not None and frac >= min_body_frac
 
 
 def sma_spread_pct(smas: dict[int, float]) -> float | None:
@@ -319,5 +364,16 @@ def entry_signal(i: int, data: SymbolData,
     if crossed_at < 0 or not is_crossing(crossed_at, data, params):
         return None
 
+    # The marubozu gate is tested on the CROSSING candle, which is what "the
+    # crossing candle should be a marubozu" asks for. At the default
+    # `entry_delay = 0` that is this bar; with a delay it is the earlier one,
+    # and the stop below follows the marubozu rather than the signalling bar.
+    crossing = data.bars[crossed_at]
+    if params.min_body_frac > 0 and not is_marubozu(crossing,
+                                                    params.min_body_frac):
+        return None
+
     return StackLevels(entry=bar.close, swing_low=data.swing_lows[i],
-                       cprs=cprs, smas=dict(smas), bar_low=bar.low)
+                       cprs=cprs, smas=dict(smas), bar_low=bar.low,
+                       crossing_low=crossing.low,
+                       body_frac=body_fraction(crossing) or 0.0)

@@ -342,6 +342,78 @@ def test_no_confirmed_swing_low_yet_yields_no_stop():
     assert STOPS["swing_low"](levels) is None
 
 
+# --- the marubozu gate ------------------------------------------------------ #
+
+def ohlc(i: int, o: float, h: float, low: float, c: float) -> Bar:
+    return Bar(ts=START + timedelta(hours=i), open=o, high=h, low=low,
+               close=c, volume=1000)
+
+
+def test_body_fraction_measures_body_over_range():
+    # opens at the low, closes at the high: a perfect marubozu.
+    assert strategy.body_fraction(ohlc(0, 100.0, 110.0, 100.0, 110.0)) == 1.0
+    # half the range is body, split evenly between the two wicks.
+    assert strategy.body_fraction(
+        ohlc(0, 102.5, 110.0, 100.0, 107.5)) == pytest.approx(0.5)
+
+
+def test_a_bearish_or_flat_candle_is_never_a_marubozu():
+    assert strategy.body_fraction(ohlc(0, 110.0, 110.0, 100.0, 100.0)) is None
+    assert strategy.body_fraction(ohlc(0, 105.0, 110.0, 100.0, 105.0)) is None
+
+
+def test_a_zero_range_candle_refuses_rather_than_scoring_a_perfect_body():
+    """Real data has frozen sessions. Dividing by zero range would call the
+    flattest possible candle a perfect marubozu - the opposite of the pattern."""
+    assert strategy.body_fraction(ohlc(0, 100.0, 100.0, 100.0, 100.0)) is None
+    assert not strategy.is_marubozu(ohlc(0, 100.0, 100.0, 100.0, 100.0), 0.8)
+
+
+def test_the_gate_admits_a_marubozu_and_refuses_a_wicky_candle():
+    smas = {20: 90.0, 50: 85.0, 200: 80.0}
+    marubozu = [ohlc(0, 94.0, 95.0, 93.0, 94.5),
+                ohlc(1, 100.5, 110.0, 100.0, 109.5)]      # body 0.9
+    wicky = [ohlc(0, 94.0, 95.0, 93.0, 94.5),
+             ohlc(1, 104.0, 110.0, 100.0, 106.0)]          # body 0.2
+    params = EntryParams(min_body_frac=0.8)
+    assert entry_signal(1, make_data([], smas=[smas] * 2, bars=marubozu),
+                        params) is not None
+    assert entry_signal(1, make_data([], smas=[smas] * 2, bars=wicky),
+                        params) is None
+
+
+def test_the_gate_is_off_at_zero():
+    smas = {20: 90.0, 50: 85.0, 200: 80.0}
+    wicky = [ohlc(0, 94.0, 95.0, 93.0, 94.5),
+             ohlc(1, 104.0, 110.0, 100.0, 106.0)]
+    assert entry_signal(1, make_data([], smas=[smas] * 2, bars=wicky),
+                        EntryParams(min_body_frac=0.0)) is not None
+
+
+def test_the_stop_is_the_marubozu_low_and_the_body_is_reported():
+    smas = {20: 90.0, 50: 85.0, 200: 80.0}
+    bars = [ohlc(0, 94.0, 95.0, 93.0, 94.5),
+            ohlc(1, 100.5, 110.0, 100.0, 109.5)]
+    levels = entry_signal(1, make_data([], smas=[smas] * 2, bars=bars),
+                          EntryParams(min_body_frac=0.8))
+    assert STOPS["crossing_low"](levels) == pytest.approx(100.0)
+    assert levels.body_frac == pytest.approx(0.9)
+
+
+def test_the_marubozu_is_judged_on_the_crossing_bar_not_the_signalling_one():
+    """With a delay the gate and the stop must both follow the marubozu."""
+    smas = {20: 90.0, 50: 85.0, 200: 80.0}
+    bars = [ohlc(0, 94.0, 95.0, 93.0, 94.5),
+            ohlc(1, 100.5, 110.0, 100.0, 109.5),           # the marubozu
+            ohlc(2, 109.0, 115.0, 105.0, 111.0)]           # wicky, body 0.2
+    levels = entry_signal(2, make_data([], smas=[smas] * 3, bars=bars),
+                          EntryParams(min_body_frac=0.8, entry_delay=1))
+    assert levels is not None, "the crossing bar was a marubozu, so it passes"
+    # The stop follows the marubozu's low (100.0), not bar 2's low (105.0).
+    assert STOPS["crossing_low"](levels) == pytest.approx(100.0)
+    assert levels.bar_low == pytest.approx(105.0)
+
+
 # --- the low-or-200 stop ---------------------------------------------------- #
 
 def test_low_or_200_takes_whichever_is_farther_from_the_entry():

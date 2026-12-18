@@ -255,6 +255,9 @@ def main(argv=None) -> int:
     p.add_argument("--max-sma-spread", type=float, default=0.0,
                    help="the tight picture: enter only when the SMAs sit "
                         "within this %% of each other. 0 = off")
+    p.add_argument("--marubozu", type=float, default=0.0, metavar="FRAC",
+                   help="the crossing candle must be a bullish marubozu with a "
+                        "body at least FRAC of its range (e.g. 0.8). 0 = off")
     p.add_argument("--split", action="store_true",
                    help="report both halves of the period separately")
     p.add_argument("--from", dest="start", default=None,
@@ -284,6 +287,7 @@ def main(argv=None) -> int:
         require_fast_above_slow=not args.no_ma_aligned,
         entry_delay=args.entry_delay,
         max_sma_spread_pct=args.max_sma_spread,
+        min_body_frac=args.marubozu,
         max_risk_pct=args.max_risk)
     costs = Costs(slippage_pct=args.slippage)
 
@@ -299,6 +303,9 @@ def main(argv=None) -> int:
     if params.max_sma_spread_pct > 0:
         gates.append(f", SMAs within {params.max_sma_spread_pct:g}% of "
                      f"each other")
+    if params.min_body_frac > 0:
+        gates.append(f", crossing candle a marubozu "
+                     f"(body >= {params.min_body_frac:g} of range)")
     print(f"  entry: {label} close above daily+weekly+monthly CPR and "
           f"{'/'.join(str(p) for p in params.sma_periods)} {label} SMA"
           f"{''.join(gates)}")

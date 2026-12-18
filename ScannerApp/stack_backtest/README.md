@@ -369,6 +369,62 @@ and pointing at `exp R` and `net%`, which are measured per trade and stay
 correct. The lesson generalises: a single-number risk summary is only safe when
 risk is actually single-numbered.
 
+### Marubozu breakout + a tighter picture: the frequency wall
+
+`--marubozu FRAC` requires the crossing candle to be a bullish marubozu — body
+at least FRAC of its range, so it opened near its low and closed near its high.
+`--stop crossing_low` puts the stop below that candle's low. Tested on daily
+with a 2% target and the cluster tightened to 1–2%.
+
+Zero range returns None rather than a perfect body: real data contains frozen
+sessions where open = high = low = close, and dividing by zero range would score
+the flattest possible candle as an ideal marubozu.
+
+| marubozu | tight | n | win% | cf | exp R | t | PF |
+|---|---|---|---|---|---|---|---|
+| ≥0.7 | ≤1.0% | 82 | 56.1 | −2.3 | −0.100 | −0.91 | 0.96 |
+| ≥0.7 | ≤2.0% | 277 | 60.6 | +1.0 | −0.050 | −0.80 | 0.96 |
+| ≥0.8 | ≤1.0% | 40 | 60.0 | −0.1 | +0.015 | +0.09 | 1.28 |
+| ≥0.8 | ≤2.0% | 147 | 66.0 | +5.1 | +0.016 | +0.21 | 1.12 |
+| ≥0.9 | ≤1.0% | 8 | 62.5 | +6.1 | +0.128 | +0.33 | 1.51 |
+| ≥0.9 | ≤2.0% | 25 | 64.0 | +5.2 | −0.199 | −0.92 | 0.80 |
+
+**Every t-statistic is between −0.92 and +0.33.** Nothing here is
+distinguishable from zero. The PF 1.51 row is eight trades in fifteen years.
+
+#### The frequency wall
+
+Over ~773 weeks and 218 symbols:
+
+| marubozu | tight | trades | per week | in practice |
+|---|---|---|---|---|
+| ≥0.7 | ≤2.0% | 277 | 0.36 | 1 per 3 weeks |
+| ≥0.8 | ≤2.0% | 147 | 0.19 | 1 per 5 weeks |
+| ≥0.8 | ≤1.0% | 40 | 0.05 | 1 per 19 weeks |
+| ≥0.9 | ≤1.0% | 8 | 0.01 | 1 per 97 weeks |
+
+The goal is **4–5 trades a week**. These deliver between 1 every 3 weeks and 1
+every 97 weeks — short by a factor of 12 to 450, across the entire F&O universe.
+These filters are not selective; they are empty.
+
+#### And the goal's own arithmetic does not close
+
+Five trades a week at a 2% target, a ~3% stop and 0.32% round-trip cost:
+
+| to net per week | win rate required |
+|---|---|
+| 2.0% | **74.4%** |
+| 2.5% | **76.4%** |
+| 3.0% | **78.4%** |
+
+Observed across the grid: **56–66%**, on samples too small to measure. So the
+target return needs a ~75% win rate at 5 trades a week, and every filter that
+pushes the win rate up removes most of the trades. That is the tension the whole
+project keeps running into, now visible in one place: on this entry, selectivity
+and frequency trade off against each other roughly one-for-one, while `cf` —
+the thing that would have to improve for the trade-off to be worth making —
+barely moves.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This
