@@ -251,6 +251,66 @@ def test_equal_averages_are_not_above():
     assert strategy.fast_above_slow({20: 90.0, 200: 90.0}, (20, 200)) is False
 
 
+# --- the tight-picture (SMA compression) filter ----------------------------- #
+
+TIGHT = {20: 99.0, 50: 98.5, 200: 98.0}      # spread ~1.02%
+WIDE = {20: 95.0, 50: 85.0, 200: 70.0}       # spread ~35.7%
+
+
+def test_the_spread_is_measured_against_the_band_low():
+    """Matches `_squeeze` in registry.py: (hi - lo) / lo, not / close."""
+    assert strategy.sma_spread_pct({20: 110.0, 200: 100.0}) == pytest.approx(10.0)
+    assert strategy.sma_spread_pct(TIGHT) == pytest.approx(
+        (99.0 - 98.0) / 98.0 * 100.0)
+
+
+def test_a_wide_stack_is_refused_and_a_tight_one_allowed():
+    tight = make_data([97.0, 101.0], smas=[TIGHT] * 2)
+    wide = make_data([60.0, 101.0], smas=[WIDE] * 2)
+    params = EntryParams(max_sma_spread_pct=2.0)
+    assert entry_signal(1, tight, params) is not None
+    assert entry_signal(1, wide, params) is None
+
+
+def test_the_filter_is_off_at_zero():
+    """0 must mean off, not 'spread must be zero', or every trade vanishes."""
+    wide = make_data([60.0, 101.0], smas=[WIDE] * 2)
+    assert entry_signal(1, wide, EntryParams(max_sma_spread_pct=0.0)) is not None
+
+
+def test_the_threshold_boundary_is_inclusive():
+    smas = {20: 101.0, 200: 100.0}            # exactly 1.0%
+    data = make_data([99.5, 101.5], smas=[smas] * 2)
+    assert entry_signal(1, data, EntryParams(max_sma_spread_pct=1.0)) is not None
+    assert entry_signal(1, data, EntryParams(max_sma_spread_pct=0.9)) is None
+
+
+def test_the_filter_does_not_require_price_inside_the_band():
+    """The half of `_squeeze` that must NOT be copied.
+
+    The entry demands a close above every SMA, so price is always above the
+    cluster. Requiring it inside would make filter and entry mutually exclusive
+    and yield zero trades, which looks just like a strategy that never fires.
+    """
+    data = make_data([97.0, 120.0], smas=[TIGHT] * 2)   # price far above band
+    assert entry_signal(1, data, EntryParams(max_sma_spread_pct=2.0)) is not None
+
+
+def test_a_tightening_cluster_is_not_itself_an_entry():
+    """Same guarantee as the alignment gate: a filter, not a trigger."""
+    data = make_data([99.0, 101.0, 102.0, 103.0],
+                     smas=[WIDE, WIDE, TIGHT, TIGHT])
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, EntryParams(max_sma_spread_pct=2.0))
+             is not None]
+    assert fired == []
+
+
+def test_the_spread_refuses_when_there_is_nothing_to_compare():
+    assert strategy.sma_spread_pct({20: 100.0}) is None
+    assert strategy.sma_spread_pct({}) is None
+
+
 # --- stop and target ------------------------------------------------------- #
 
 def test_the_target_is_exactly_one_percent_above_the_entry():

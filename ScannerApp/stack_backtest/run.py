@@ -110,25 +110,44 @@ def collect(datasets, stop: str, target: str, params: EntryParams,
     return trades, signals, skipped
 
 
+def coinflip_win_pct(median_risk_pct: float, target_pct: float) -> float:
+    """Win rate a driftless random walk would produce at this geometry.
+
+    `stop / (stop + target)` — the chance of touching the target before the
+    stop with no forecasting skill at all, and no costs. The reference the
+    entry condition has to beat to be carrying any information.
+    """
+    total = median_risk_pct + target_pct
+    return 100.0 * median_risk_pct / total if total > 0 else 0.0
+
+
 def row_for(trades, stop: str, target: str, costs: Costs) -> dict | None:
     summary = summarise(trades, stop, target)
     if summary is None:
         return None
     target_pct = float(target.removeprefix("pct"))
     summary["be"] = breakeven_win_pct(summary["risk"], target_pct, costs)
+    # Two different questions, and conflating them is easy:
+    #   `edge` - does it clear the bar that MAKES MONEY (costs included)?
+    #   `cf`   - does it beat a COIN FLIP at this geometry (costs excluded)?
+    # A filter can carry real information (cf rises) and still not pay for the
+    # spread (edge stays negative), which is exactly what the tight-cluster
+    # filter does.
     summary["edge"] = summary["win"] - summary["be"]
+    summary["cf"] = summary["win"] - coinflip_win_pct(summary["risk"],
+                                                      target_pct)
     return summary
 
 
 def print_table(rows, title: str) -> None:
     print(f"\n  {title}")
     print(f"  {'stop':<11}{'target':<9}{'n':>6}{'win%':>7}{'be%':>7}{'edge':>7}"
-          f"{'exp R':>8}{'t':>7}{'PF':>6}{'risk%':>7}{'net%':>9}"
+          f"{'cf':>7}{'exp R':>8}{'t':>7}{'PF':>6}{'risk%':>7}{'net%':>9}"
           f"{'holdbars':>9}{'maxDD_R':>9}{'amb%':>6}")
-    print("  " + "-" * 115)
+    print("  " + "-" * 122)
     for r in rows:
         print(f"  {r['stop']:<11}{r['target']:<9}{r['n']:>6}{r['win']:>7.1f}"
-              f"{r['be']:>7.1f}{r['edge']:>+7.1f}"
+              f"{r['be']:>7.1f}{r['edge']:>+7.1f}{r['cf']:>+7.1f}"
               f"{r['exp_r']:>+8.3f}{r['t']:>+7.2f}{r['pf']:>6.2f}"
               f"{r['risk']:>7.2f}{r['net_pct']:>+9.0f}{r['hold']:>9.0f}"
               f"{r['dd_r']:>9.1f}{r['amb']:>6.1f}")
@@ -199,6 +218,9 @@ def main(argv=None) -> int:
     p.add_argument("--entry-delay", type=int, default=0,
                    help="bars to wait after the crossing: 0 fills on the next "
                         "bar, 1 on the second from the crossing, 2 on the third")
+    p.add_argument("--max-sma-spread", type=float, default=0.0,
+                   help="the tight picture: enter only when the SMAs sit "
+                        "within this %% of each other. 0 = off")
     p.add_argument("--split", action="store_true",
                    help="report both halves of the period separately")
     p.add_argument("--trades", action="store_true", help="list trades")
@@ -223,6 +245,7 @@ def main(argv=None) -> int:
         require_cross=not args.no_cross,
         require_fast_above_slow=not args.no_ma_aligned,
         entry_delay=args.entry_delay,
+        max_sma_spread_pct=args.max_sma_spread,
         max_risk_pct=args.max_risk)
     costs = Costs(slippage_pct=args.slippage)
 
@@ -234,6 +257,9 @@ def main(argv=None) -> int:
     if params.entry_delay:
         gates.append(f", filling on bar {params.entry_delay + 1} from the "
                      f"crossing")
+    if params.max_sma_spread_pct > 0:
+        gates.append(f", SMAs within {params.max_sma_spread_pct:g}% of "
+                     f"each other")
     print(f"  entry: hourly close above daily+weekly+monthly CPR and "
           f"{'/'.join(str(p) for p in params.sma_periods)} SMA"
           f"{''.join(gates)}")

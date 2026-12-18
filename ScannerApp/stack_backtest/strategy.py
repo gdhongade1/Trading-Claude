@@ -84,6 +84,10 @@ class EntryParams:
     # after the crossing; 1 on the second bar from it; 2 on the third. The
     # condition must still hold when the delayed bar signals.
     entry_delay: int = 0
+    # Enter only when the SMAs sit within this percent of each other - the
+    # "tight picture". 0 = off, which is the default because no threshold has
+    # been shown to help - see `--max-sma-spread` and the README.
+    max_sma_spread_pct: float = 0.0
     # Skip an entry whose stop sits further than this below it. 0 = off.
     # Relevant here because the median swing low is ~1.8% away and the tail
     # reaches past 5%, where a 1% target is a very poor reward:risk.
@@ -114,6 +118,9 @@ TARGETS = {
     "pct1.5": _pct_target(1.5),
     "pct2.0": _pct_target(2.0),
     "pct3.0": _pct_target(3.0),
+    "pct4.0": _pct_target(4.0),
+    "pct5.0": _pct_target(5.0),
+    "pct6.0": _pct_target(6.0),
 }
 
 TARGET_AS_SPECIFIED = "pct1.0"
@@ -145,6 +152,30 @@ def fast_above_slow(smas: dict[int, float],
     if fast not in smas or slow not in smas:
         return None
     return smas[fast] > smas[slow]
+
+
+def sma_spread_pct(smas: dict[int, float]) -> float | None:
+    """How tightly the moving averages are clustered, as a percentage.
+
+    `(highest - lowest) / lowest * 100`, over whichever SMAs are present —
+    the same arithmetic as `_squeeze` in `backend/app/registry.py`, normalised
+    against the band's low rather than against price so two symbols at
+    different prices compare directly.
+
+    Deliberately NOT the other half of `_squeeze`: that function also requires
+    price to sit inside the band, because it looks for a coil that has not yet
+    broken. Here the entry condition already demands a close above all three
+    SMAs, so price is necessarily outside and above the cluster. Carrying that
+    requirement across would make the filter and the entry mutually exclusive
+    and silently produce zero trades - which reads exactly like a strategy that
+    never triggers.
+    """
+    if len(smas) < 2:
+        return None
+    lo, hi = min(smas.values()), max(smas.values())
+    if lo <= 0:
+        return None
+    return (hi - lo) / lo * 100.0
 
 
 def _stack_at(data: SymbolData, i: int) -> tuple[dict[str, Cpr], dict] | None:
@@ -231,6 +262,15 @@ def entry_signal(i: int, data: SymbolData,
     if params.require_fast_above_slow:
         aligned = fast_above_slow(smas, params.sma_periods)
         if aligned is not True:
+            return None
+
+    # The "tight picture" gate: the averages must be clustered within
+    # `max_sma_spread_pct` of each other. Same placement and same reasoning as
+    # the alignment gate - a bar where the cluster merely tightened is not a
+    # crossing.
+    if params.max_sma_spread_pct > 0:
+        spread = sma_spread_pct(smas)
+        if spread is None or spread > params.max_sma_spread_pct:
             return None
 
     crossed_at = i - params.entry_delay

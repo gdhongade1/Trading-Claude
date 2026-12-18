@@ -193,6 +193,56 @@ below the crossing close, good for N bars — which is a fill model the engine
 does not have (it fills at the next open, or at the stop/target levels). That
 would be new code here rather than a new flag.
 
+### The tight picture: the only filter that moves anything
+
+`--max-sma-spread PCT` enters only when the SMAs sit within PCT of each other,
+measured `(highest − lowest) / lowest × 100` — the same arithmetic as `_squeeze`
+in `backend/app/registry.py`. Default 0 (off), because no threshold has been
+shown to pay.
+
+Not copied from `_squeeze`: its requirement that price sit *inside* the band.
+That function hunts a coil that has not yet broken, whereas this entry demands a
+close above all three SMAs, so price is always above the cluster. Carrying it
+over would make filter and entry mutually exclusive and silently yield zero
+trades — indistinguishable from a strategy that never fires.
+
+At entry the spread has a median of 4.25% (p5 0.84%, p90 10.49%), so thresholds
+of 0.5–5% genuinely discriminate. At the 3% target:
+
+| spread | n | stop% | win% | coin-flip | **cf** | **edge** | PF | exp R | t |
+|---|---|---|---|---|---|---|---|---|---|
+| ≤0.5% | 410 | 2.24 | 46.3 | 42.7 | **+3.6** | −0.6 | 1.00 | −0.120 | −1.80 |
+| ≤0.75% | 800 | 2.35 | 46.6 | 43.9 | **+2.7** | −1.5 | 0.95 | −0.133 | −2.95 |
+| ≤1.0% | 1,258 | 2.47 | 49.1 | 45.2 | **+4.0** | −0.1 | 0.99 | −0.107 | −2.88 |
+| ≤2.0% | 3,189 | 2.57 | 47.6 | 46.1 | +1.5 | −2.5 | 0.90 | −0.138 | −6.09 |
+| ≤3.0% | 4,820 | 2.67 | 48.3 | 47.1 | +1.2 | −2.7 | 0.88 | −0.128 | −7.04 |
+| ≤5.0% | 7,512 | 2.73 | 48.6 | 47.6 | +1.0 | −2.9 | 0.87 | −0.125 | −8.65 |
+| off | 12,442 | 2.86 | 49.8 | 48.8 | +1.0 | −2.8 | 0.87 | −0.125 | −11.37 |
+
+**Two columns, two questions — conflating them is easy and was done once here.**
+`cf` asks whether the entry beats a coin flip at its geometry, costs excluded.
+`edge` asks whether it clears the bar that makes money, costs included.
+
+On `cf` this is the **first and only filter to move the needle**: a flat +1.0
+across the stop sweep, the target sweep, the 20-above-200 gate and the entry
+delay, rising to **+2.7 to +4.0** once the cluster is inside 1%. Three
+independent tight buckets all show it. That is real information — compression
+before expansion is doing something the other filters were not.
+
+It is still not enough to trade. Profit factor reaches 0.99–1.00 and net P&L
+reaches zero, but expectancy stays negative at every threshold, and the
+information gained (~3 points of win rate) is about the size of the round-trip
+cost it has to pay. Pushing to a 4% target gives the best full-sample figures
+found anywhere here — 1,231 trades, PF 1.01, net +12% — and the split halves it
+into **PF 1.07 then PF 0.95**, disagreeing in sign, with t of −1.34 and −1.66.
+
+**Verdict: suggestive, not established.** The gradient is consistent enough to
+be worth more work, and the samples are too small to resolve a one-point edge —
+tightening to ≤1% leaves 1,231 trades across three years, ~615 a half. Resolving
+it needs either more history than the cache holds, or the same filter tested on
+daily bars, where compression has more room to mean something and three years
+buys far more independent setups per unit of noise.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This
