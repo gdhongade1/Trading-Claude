@@ -148,6 +148,51 @@ trades. This is the same conclusion as the stop and target sweeps, reached by a
 third independent route: the deviation from a coin flip is a property of this
 entry, and tightening, widening and filtering all leave it where it was.
 
+### Delaying the entry — and why it cannot buy the pullback
+
+`--entry-delay N` waits N bars after the crossing before signalling; the fill is
+always the bar after the one that signals, so `N=0` enters on bar 1 from the
+crossing, `N=1` on bar 2, and so on. The condition must still hold when the
+delayed bar signals, so a setup that fails during the wait is dropped rather
+than entered late.
+
+| target | entry bar | n | stop% | win% | coin-flip | **edge** | exp R |
+|---|---|---|---|---|---|---|---|
+| 1.0% | bar 1 | 18,623 | 2.61 | 69.0 | 72.3 | −3.3 | −0.151 |
+| 1.0% | bar 3 | 15,690 | 2.69 | 70.1 | 72.9 | −2.8 | −0.137 |
+| 1.0% | bar 5 | 14,659 | 2.92 | 71.3 | 74.5 | −3.2 | −0.125 |
+| 3.0% | bar 1 | 12,442 | 2.86 | 49.8 | 48.8 | +1.0 | −0.125 |
+| 3.0% | bar 3 | 11,024 | 2.96 | 50.8 | 49.7 | +1.1 | −0.112 |
+| 3.0% | bar 5 | 10,268 | 3.30 | 53.0 | 52.4 | +0.6 | −0.097 |
+
+Expectancy improves slightly and monotonically, and the edge over a coin flip
+stays inside the same flat band — no trend, nothing crossing zero. A fourth
+independent route to the same answer.
+
+**The mechanism is the opposite of the intuition.** Waiting is supposed to buy a
+pullback nearer the stop, improving the reward:risk for free. Measured against
+the crossing close, it does the reverse:
+
+| entry bar | median | mean |
+|---|---|---|
+| bar 1 | +0.000% | +0.000% |
+| bar 2 | +0.094% | +0.212% |
+| bar 3 | +0.233% | +0.432% |
+| bar 4 | +0.344% | +0.617% |
+| bar 5 | +0.457% | +0.778% |
+
+Every delay buys **above** the crossing close, monotonically — and the median
+stop widens from 2.61% to 2.92% to match. The reason is the "still holds"
+requirement: a setup that pulls back stops satisfying the condition and is
+discarded, so the only setups left to enter late are the ones that kept going.
+A delay on this condition is structurally a **continuation** entry, and it
+cannot be a pullback entry however long you wait.
+
+Testing the pullback idea properly needs a different order type — a limit at or
+below the crossing close, good for N bars — which is a fill model the engine
+does not have (it fills at the next open, or at the stop/target levels). That
+would be new code here rather than a new flag.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This

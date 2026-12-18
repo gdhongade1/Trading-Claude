@@ -80,6 +80,10 @@ class EntryParams:
     # the default periods. A regime gate on top of the price condition, not a
     # trigger of its own: see `entry_signal`.
     require_fast_above_slow: bool = True
+    # Bars to wait after the crossing before signalling. 0 fills on the bar
+    # after the crossing; 1 on the second bar from it; 2 on the third. The
+    # condition must still hold when the delayed bar signals.
+    entry_delay: int = 0
     # Skip an entry whose stop sits further than this below it. 0 = off.
     # Relevant here because the median swing low is ~1.8% away and the tail
     # reaches past 5%, where a 1% target is a very poor reward:risk.
@@ -155,11 +159,60 @@ def _stack_at(data: SymbolData, i: int) -> tuple[dict[str, Cpr], dict] | None:
     return cprs, smas
 
 
+def is_crossing(i: int, data: SymbolData, params: EntryParams) -> bool:
+    """Did the price condition turn true at bar `i`, having been false at i-1?
+
+    The price condition only — the regime gate is not consulted, for the reason
+    given in `entry_signal`.
+    """
+    levels = _stack_at(data, i)
+    if levels is None:
+        return False
+    cprs, smas = levels
+    if not _above_stack(data.hourly[i].close, cprs, smas):
+        return False
+    if not params.require_cross:
+        return True
+    if i == 0:
+        return False
+    prev = _stack_at(data, i - 1)
+    # A previous bar whose levels cannot be evaluated is NOT treated as a
+    # crossing. Admitting it would turn every warm-up boundary and every data
+    # gap into a signal.
+    if prev is None:
+        return False
+    prev_cprs, prev_smas = prev
+    return not _above_stack(data.hourly[i - 1].close, prev_cprs, prev_smas)
+
+
 def entry_signal(i: int, data: SymbolData,
                  params: EntryParams) -> StackLevels | None:
     """Does the hourly bar at index `i` complete the entry condition?
 
     Returns the levels to trade it with, or None. Reads nothing after bar `i`.
+
+    ### Where the entry bar actually lands
+
+    The engine fills at the bar AFTER the one that signals, because the signal
+    is a close and no order can transact at it. So with `entry_delay = 0` the
+    entry bar is the one straight after the crossing. Each extra unit of delay
+    pushes it one bar further out:
+
+        delay 0 -> fill at crossing+1   (the bar after the crossing)
+        delay 1 -> fill at crossing+2   (the second bar from the crossing)
+        delay 2 -> fill at crossing+3   (the third)
+
+    A delayed entry is **not** a free look. The condition must still hold at the
+    bar that signals, so a setup that fails during the wait is dropped rather
+    than entered late — but a move that runs away during the wait is bought
+    higher, and one that pulls back is bought closer to the stop. Which effect
+    dominates is the question `--entry-delay` exists to answer, and it is
+    measured rather than assumed.
+
+    The levels come from the bar that signals, not from the crossing bar: the
+    stop is the swing low confirmed by then, and the 1% is measured from that
+    close. Carrying the crossing bar's levels forward would stop a trade at a
+    level the chart had already left behind.
     """
     levels = _stack_at(data, i)
     if levels is None:
@@ -170,28 +223,19 @@ def entry_signal(i: int, data: SymbolData,
     if not _above_stack(bar.close, cprs, smas):
         return None
 
-    # The regime gate. Applied to the entry bar only, and deliberately NOT part
-    # of `_above_stack`: if it fed the crossing test, a bar where the averages
-    # merely became aligned would count as a fresh crossing even though price
-    # had not moved, turning a filter into a trigger. "Enter only when 20 is
-    # above 200" restricts entries; it does not create them.
+    # The regime gate. Applied to the signalling bar only, and deliberately NOT
+    # part of `_above_stack`: if it fed the crossing test, a bar where the
+    # averages merely became aligned would count as a fresh crossing even though
+    # price had not moved, turning a filter into a trigger. "Enter only when 20
+    # is above 200" restricts entries; it does not create them.
     if params.require_fast_above_slow:
         aligned = fast_above_slow(smas, params.sma_periods)
         if aligned is not True:
             return None
 
-    if params.require_cross:
-        if i == 0:
-            return None
-        prev = _stack_at(data, i - 1)
-        # A previous bar whose levels cannot be evaluated is NOT treated as a
-        # crossing. Admitting it would turn every warm-up boundary and every
-        # data gap into a signal.
-        if prev is None:
-            return None
-        prev_cprs, prev_smas = prev
-        if _above_stack(data.hourly[i - 1].close, prev_cprs, prev_smas):
-            return None
+    crossed_at = i - params.entry_delay
+    if crossed_at < 0 or not is_crossing(crossed_at, data, params):
+        return None
 
     return StackLevels(entry=bar.close, swing_low=data.swing_lows[i],
                        cprs=cprs, smas=dict(smas))

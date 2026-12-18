@@ -196,6 +196,9 @@ def main(argv=None) -> int:
     p.add_argument("--no-ma-aligned", action="store_true",
                    help="drop the 20-above-200 filter (reproduces the "
                         "pre-filter results)")
+    p.add_argument("--entry-delay", type=int, default=0,
+                   help="bars to wait after the crossing: 0 fills on the next "
+                        "bar, 1 on the second from the crossing, 2 on the third")
     p.add_argument("--split", action="store_true",
                    help="report both halves of the period separately")
     p.add_argument("--trades", action="store_true", help="list trades")
@@ -219,6 +222,7 @@ def main(argv=None) -> int:
         swing_strength=args.swing_strength,
         require_cross=not args.no_cross,
         require_fast_above_slow=not args.no_ma_aligned,
+        entry_delay=args.entry_delay,
         max_risk_pct=args.max_risk)
     costs = Costs(slippage_pct=args.slippage)
 
@@ -227,6 +231,9 @@ def main(argv=None) -> int:
     if params.require_fast_above_slow and len(params.sma_periods) > 1:
         gates.append(f", {min(params.sma_periods)} SMA above "
                      f"{max(params.sma_periods)} SMA")
+    if params.entry_delay:
+        gates.append(f", filling on bar {params.entry_delay + 1} from the "
+                     f"crossing")
     print(f"  entry: hourly close above daily+weekly+monthly CPR and "
           f"{'/'.join(str(p) for p in params.sma_periods)} SMA"
           f"{''.join(gates)}")

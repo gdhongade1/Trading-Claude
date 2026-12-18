@@ -135,6 +135,63 @@ def test_a_previous_bar_with_no_levels_is_not_treated_as_a_crossing():
     assert entry_signal(1, data, EntryParams()) is None
 
 
+# --- delaying the entry ----------------------------------------------------- #
+
+def test_the_delay_moves_the_signal_that_many_bars_later():
+    """delay 1 signals one bar after the crossing, delay 2 two bars after."""
+    closes = [99.0, 101.0, 102.0, 103.0, 104.0]
+    data = make_data(closes)
+    for delay, expected in ((0, [1]), (1, [2]), (2, [3]), (3, [4])):
+        fired = [i for i in range(len(closes))
+                 if entry_signal(i, data, EntryParams(entry_delay=delay))
+                 is not None]
+        assert fired == expected, f"delay {delay}"
+
+
+def test_a_delayed_entry_still_fires_only_once_per_crossing():
+    data = make_data([99.0, 101.0, 102.0, 103.0, 104.0, 105.0])
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, EntryParams(entry_delay=1)) is not None]
+    assert fired == [2]
+
+
+def test_a_setup_that_fails_during_the_wait_is_dropped_not_entered_late():
+    """The delay is not a free look.
+
+    Price crosses at bar 1 then falls back under the stack at bar 2. With
+    delay 1 the signalling bar is 2, where the condition no longer holds, so
+    nothing fires — rather than entering a setup that has already failed.
+    """
+    data = make_data([99.0, 101.0, 98.0, 103.0])
+    assert entry_signal(2, data, EntryParams(entry_delay=1)) is None
+
+
+def test_a_delayed_entry_prices_off_the_signalling_bar_not_the_crossing():
+    """Stop and target must follow the bar that signals.
+
+    Carrying the crossing bar's levels forward would stop a trade at a level the
+    chart had already left behind.
+    """
+    data = make_data([99.0, 101.0, 104.0],
+                     swing_lows=[None, 95.0, 97.0])
+    levels = entry_signal(2, data, EntryParams(entry_delay=1))
+    assert levels is not None
+    assert levels.entry == pytest.approx(104.0)      # bar 2's close, not 101
+    assert levels.swing_low == pytest.approx(97.0)   # bar 2's swing low
+
+
+def test_a_delay_longer_than_the_history_fires_nothing():
+    data = make_data([99.0, 101.0])
+    assert entry_signal(1, data, EntryParams(entry_delay=5)) is None
+
+
+def test_is_crossing_ignores_the_regime_gate():
+    """The crossing is a price event; the gate must not alter what counts."""
+    data = make_data([99.0, 101.0], smas=[INVERTED] * 2)
+    assert strategy.is_crossing(1, data, EntryParams()) is True
+    assert entry_signal(1, data, EntryParams()) is None
+
+
 # --- the 20-above-200 regime filter ---------------------------------------- #
 
 ALIGNED = {20: 90.0, 50: 80.0, 200: 70.0}        # 20 over 200
