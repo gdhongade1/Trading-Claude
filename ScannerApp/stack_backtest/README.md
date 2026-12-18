@@ -121,6 +121,33 @@ A profitable use would have to come from somewhere this test does not reach: a
 much longer horizon, a trailing rather than fixed exit, or the condition as a
 filter on top of a separate edge — not from retuning these two numbers.
 
+### Adding the 20-above-200 filter: no effect on edge
+
+Requiring the 20 SMA to sit above the 200 SMA at entry — a trend-regime gate on
+top of the price condition — is on by default (`--no-ma-aligned` removes it).
+
+It removes 12–15% of trades and makes the result slightly worse:
+
+| target | filter | n | stop% | win% | coin-flip | **edge** | exp R |
+|---|---|---|---|---|---|---|---|
+| 1.0% | on | 18,623 | 2.61 | 69.0 | 72.3 | **−3.3** | −0.151 |
+| 1.0% | off | 21,901 | 2.87 | 70.9 | 74.2 | **−3.3** | −0.135 |
+| 3.0% | on | 12,442 | 2.86 | 49.8 | 48.8 | **+1.0** | −0.125 |
+| 3.0% | off | 14,126 | 3.28 | 53.2 | 52.2 | **+1.0** | −0.099 |
+
+The win rate drops, but read the `edge` column instead: **identical to one
+decimal place with the filter and without it**, at both targets. The filter
+changes the geometry — an aligned stack means price has been trending, so recent
+swing lows sit closer, tightening the median stop from 3.28% to 2.86% — and the
+win rate follows that change mechanically. What it does not do is improve the
+odds relative to the geometry it creates.
+
+So the gate carries **no information**. It is not harmful as such; expectancy
+worsens only because it trades a slightly worse stop-to-target ratio over fewer
+trades. This is the same conclusion as the stop and target sweeps, reached by a
+third independent route: the deviation from a coin flip is a property of this
+entry, and tightening, widening and filtering all leave it where it was.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This

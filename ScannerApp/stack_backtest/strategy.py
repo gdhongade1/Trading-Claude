@@ -76,6 +76,10 @@ class EntryParams:
     sma_periods: tuple[int, ...] = (20, 50, 200)
     swing_strength: int = 3
     require_cross: bool = True
+    # Enter only while the fastest SMA is above the slowest - 20 over 200 with
+    # the default periods. A regime gate on top of the price condition, not a
+    # trigger of its own: see `entry_signal`.
+    require_fast_above_slow: bool = True
     # Skip an entry whose stop sits further than this below it. 0 = off.
     # Relevant here because the median swing low is ~1.8% away and the tail
     # reaches past 5%, where a 1% target is a very poor reward:risk.
@@ -119,6 +123,26 @@ def _above_stack(close: float, cprs: dict[str, Cpr],
             and all(close > sma for sma in smas.values()))
 
 
+def fast_above_slow(smas: dict[int, float],
+                    periods: tuple[int, ...]) -> bool | None:
+    """Is the fastest configured SMA above the slowest? None when unanswerable.
+
+    20 over 200 with the default periods, and it follows `--smas` rather than
+    hardcoding those two, so changing the periods cannot leave the filter
+    silently testing averages the strategy is no longer using.
+
+    None is a refusal, consistent with everything else here: a single configured
+    period has no fast and slow to compare, and a missing value cannot be
+    assumed either way.
+    """
+    if len(periods) < 2:
+        return None
+    fast, slow = min(periods), max(periods)
+    if fast not in smas or slow not in smas:
+        return None
+    return smas[fast] > smas[slow]
+
+
 def _stack_at(data: SymbolData, i: int) -> tuple[dict[str, Cpr], dict] | None:
     """The levels governing bar `i`, or None when any is unavailable."""
     bar = data.hourly[i]
@@ -145,6 +169,16 @@ def entry_signal(i: int, data: SymbolData,
     bar = data.hourly[i]
     if not _above_stack(bar.close, cprs, smas):
         return None
+
+    # The regime gate. Applied to the entry bar only, and deliberately NOT part
+    # of `_above_stack`: if it fed the crossing test, a bar where the averages
+    # merely became aligned would count as a fresh crossing even though price
+    # had not moved, turning a filter into a trigger. "Enter only when 20 is
+    # above 200" restricts entries; it does not create them.
+    if params.require_fast_above_slow:
+        aligned = fast_above_slow(smas, params.sma_periods)
+        if aligned is not True:
+            return None
 
     if params.require_cross:
         if i == 0:

@@ -193,6 +193,9 @@ def main(argv=None) -> int:
     p.add_argument("--max-hold", type=int, default=0, help="bars, 0 = no cap")
     p.add_argument("--no-cross", action="store_true",
                    help="signal on every qualifying bar, not just the crossing")
+    p.add_argument("--no-ma-aligned", action="store_true",
+                   help="drop the 20-above-200 filter (reproduces the "
+                        "pre-filter results)")
     p.add_argument("--split", action="store_true",
                    help="report both halves of the period separately")
     p.add_argument("--trades", action="store_true", help="list trades")
@@ -215,13 +218,18 @@ def main(argv=None) -> int:
         sma_periods=tuple(int(x) for x in args.smas.split(",") if x.strip()),
         swing_strength=args.swing_strength,
         require_cross=not args.no_cross,
+        require_fast_above_slow=not args.no_ma_aligned,
         max_risk_pct=args.max_risk)
     costs = Costs(slippage_pct=args.slippage)
 
     print(f"  cache {cache.root}")
+    gates = [' (crossing only)' if params.require_cross else ' (every bar)']
+    if params.require_fast_above_slow and len(params.sma_periods) > 1:
+        gates.append(f", {min(params.sma_periods)} SMA above "
+                     f"{max(params.sma_periods)} SMA")
     print(f"  entry: hourly close above daily+weekly+monthly CPR and "
           f"{'/'.join(str(p) for p in params.sma_periods)} SMA"
-          f"{' (crossing only)' if params.require_cross else ' (every bar)'}")
+          f"{''.join(gates)}")
     datasets = load_all(cache, symbols, params)
     if not datasets:
         print("  nothing to test")

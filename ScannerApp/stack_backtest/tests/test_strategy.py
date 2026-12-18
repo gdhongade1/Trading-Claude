@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from stack_backtest import data as dataload
+from stack_backtest import strategy
 from stack_backtest.strategy import (
     STOPS,
     TARGETS,
@@ -132,6 +133,65 @@ def test_a_previous_bar_with_no_levels_is_not_treated_as_a_crossing():
     data = make_data([99.0, 101.0],
                      smas=[None, {20: 90.0, 50: 80.0, 200: 70.0}])
     assert entry_signal(1, data, EntryParams()) is None
+
+
+# --- the 20-above-200 regime filter ---------------------------------------- #
+
+ALIGNED = {20: 90.0, 50: 80.0, 200: 70.0}        # 20 over 200
+INVERTED = {20: 70.0, 50: 80.0, 200: 90.0}       # 200 over 20, price above all
+
+
+def test_an_inverted_stack_is_refused_even_though_price_clears_everything():
+    data = make_data([60.0, 101.0], smas=[INVERTED] * 2)
+    # The price condition alone is satisfied: 101 is above every average.
+    assert entry_signal(1, data, EntryParams(require_fast_above_slow=False)) \
+        is not None
+    # With the filter on, the regime refuses it.
+    assert entry_signal(1, data, EntryParams()) is None
+
+
+def test_the_filter_lets_an_aligned_stack_through():
+    data = make_data([99.0, 101.0], smas=[ALIGNED] * 2)
+    assert entry_signal(1, data, EntryParams()) is not None
+
+
+def test_alignment_turning_true_is_not_itself_an_entry():
+    """The filter restricts entries; it must not create them.
+
+    Price is above the whole stack on bars 1-3 without interruption, so the only
+    crossing is at bar 1 — where the averages were still inverted. When they
+    align at bar 2, nothing new has happened to price, so nothing may fire.
+    """
+    data = make_data([99.0, 101.0, 102.0, 103.0],
+                     smas=[INVERTED, INVERTED, ALIGNED, ALIGNED])
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, EntryParams()) is not None]
+    assert fired == []
+
+
+def test_a_crossing_while_aligned_still_fires_after_an_inverted_stretch():
+    """The mirror of the test above: a genuine new crossing is not suppressed."""
+    data = make_data([99.0, 101.0, 98.0, 103.0],
+                     smas=[INVERTED, INVERTED, ALIGNED, ALIGNED])
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, EntryParams()) is not None]
+    assert fired == [3]
+
+
+def test_fast_above_slow_follows_the_configured_periods():
+    """Changing --smas must move the filter, not leave it on 20 and 200."""
+    smas = {10: 95.0, 100: 80.0}
+    assert strategy.fast_above_slow(smas, (10, 100)) is True
+    assert strategy.fast_above_slow({10: 80.0, 100: 95.0}, (10, 100)) is False
+
+
+def test_fast_above_slow_refuses_rather_than_guessing():
+    assert strategy.fast_above_slow({20: 90.0}, (20,)) is None
+    assert strategy.fast_above_slow({20: 90.0}, (20, 200)) is None
+
+
+def test_equal_averages_are_not_above():
+    assert strategy.fast_above_slow({20: 90.0, 200: 90.0}, (20, 200)) is False
 
 
 # --- stop and target ------------------------------------------------------- #
