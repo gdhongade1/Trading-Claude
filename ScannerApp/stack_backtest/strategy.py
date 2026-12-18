@@ -180,7 +180,7 @@ def sma_spread_pct(smas: dict[int, float]) -> float | None:
 
 def _stack_at(data: SymbolData, i: int) -> tuple[dict[str, Cpr], dict] | None:
     """The levels governing bar `i`, or None when any is unavailable."""
-    bar = data.hourly[i]
+    bar = data.bars[i]
     cprs = data.cprs_at(bar.session)
     if cprs is None:
         return None
@@ -200,7 +200,7 @@ def is_crossing(i: int, data: SymbolData, params: EntryParams) -> bool:
     if levels is None:
         return False
     cprs, smas = levels
-    if not _above_stack(data.hourly[i].close, cprs, smas):
+    if not _above_stack(data.bars[i].close, cprs, smas):
         return False
     if not params.require_cross:
         return True
@@ -213,7 +213,7 @@ def is_crossing(i: int, data: SymbolData, params: EntryParams) -> bool:
     if prev is None:
         return False
     prev_cprs, prev_smas = prev
-    return not _above_stack(data.hourly[i - 1].close, prev_cprs, prev_smas)
+    return not _above_stack(data.bars[i - 1].close, prev_cprs, prev_smas)
 
 
 def entry_signal(i: int, data: SymbolData,
@@ -250,7 +250,7 @@ def entry_signal(i: int, data: SymbolData,
         return None
     cprs, smas = levels
 
-    bar = data.hourly[i]
+    bar = data.bars[i]
     if not _above_stack(bar.close, cprs, smas):
         return None
 

@@ -45,20 +45,22 @@ def flat_cpr(level: float) -> Cpr:
 def make_data(closes: list[float], *, tc: float = 100.0,
               smas: list[dict[int, float] | None] | None = None,
               swing_lows: list[float | None] | None = None,
-              bars: list[Bar] | None = None) -> dataload.SymbolData:
+              bars: list[Bar] | None = None,
+              timeframe: str = dataload.HOURLY) -> dataload.SymbolData:
     """A SymbolData with every CPR at `tc` and controllable SMAs/swings."""
-    hourly = bars or [bar(i, c) for i, c in enumerate(closes)]
+    series = bars or [bar(i, c) for i, c in enumerate(closes)]
     cpr = flat_cpr(tc)
-    session = hourly[0].session
+    session = series[0].session
     return dataload.SymbolData(
         symbol="TEST",
-        hourly=hourly,
-        daily_cpr={b.session: cpr for b in hourly},
+        bars=series,
+        timeframe=timeframe,
+        daily_cpr={b.session: cpr for b in series},
         weekly_cpr={dataload.period_key(session, dataload.WEEKLY): cpr},
         monthly_cpr={dataload.period_key(session, dataload.MONTHLY): cpr},
-        smas=smas if smas is not None else [{20: 90.0, 50: 80.0, 200: 70.0}] * len(hourly),
+        smas=smas if smas is not None else [{20: 90.0, 50: 80.0, 200: 70.0}] * len(series),
         swing_lows=(swing_lows if swing_lows is not None
-                    else [95.0] * len(hourly)))
+                    else [95.0] * len(series)))
 
 
 # --- the crossing rule ----------------------------------------------------- #
@@ -72,7 +74,7 @@ def test_only_the_crossing_bar_signals_not_every_bar_above_the_stack():
     """
     data = make_data([99.0, 101.0, 102.0, 103.0, 104.0])
     params = EntryParams()
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, params) is not None]
     assert fired == [1]
 
@@ -80,7 +82,7 @@ def test_only_the_crossing_bar_signals_not_every_bar_above_the_stack():
 def test_without_the_crossing_rule_every_qualifying_bar_signals():
     data = make_data([99.0, 101.0, 102.0, 103.0, 104.0])
     params = EntryParams(require_cross=False)
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, params) is not None]
     assert fired == [1, 2, 3, 4]
 
@@ -88,7 +90,7 @@ def test_without_the_crossing_rule_every_qualifying_bar_signals():
 def test_dropping_back_below_rearms_the_crossing():
     data = make_data([99.0, 101.0, 99.5, 102.0])
     params = EntryParams()
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, params) is not None]
     assert fired == [1, 3]
 
@@ -115,7 +117,7 @@ def test_a_close_above_every_sma_but_not_above_tc_does_not_signal():
 def test_a_missing_monthly_cpr_refuses_rather_than_passing_on_two():
     data = make_data([99.0, 101.0])
     data.monthly_cpr = {}
-    assert data.cprs_at(data.hourly[1].session) is None
+    assert data.cprs_at(data.bars[1].session) is None
     assert entry_signal(1, data, EntryParams()) is None
 
 
@@ -150,7 +152,7 @@ def test_the_delay_moves_the_signal_that_many_bars_later():
 
 def test_a_delayed_entry_still_fires_only_once_per_crossing():
     data = make_data([99.0, 101.0, 102.0, 103.0, 104.0, 105.0])
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, EntryParams(entry_delay=1)) is not None]
     assert fired == [2]
 
@@ -221,7 +223,7 @@ def test_alignment_turning_true_is_not_itself_an_entry():
     """
     data = make_data([99.0, 101.0, 102.0, 103.0],
                      smas=[INVERTED, INVERTED, ALIGNED, ALIGNED])
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, EntryParams()) is not None]
     assert fired == []
 
@@ -230,7 +232,7 @@ def test_a_crossing_while_aligned_still_fires_after_an_inverted_stretch():
     """The mirror of the test above: a genuine new crossing is not suppressed."""
     data = make_data([99.0, 101.0, 98.0, 103.0],
                      smas=[INVERTED, INVERTED, ALIGNED, ALIGNED])
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, EntryParams()) is not None]
     assert fired == [3]
 
@@ -300,7 +302,7 @@ def test_a_tightening_cluster_is_not_itself_an_entry():
     """Same guarantee as the alignment gate: a filter, not a trigger."""
     data = make_data([99.0, 101.0, 102.0, 103.0],
                      smas=[WIDE, WIDE, TIGHT, TIGHT])
-    fired = [i for i in range(len(data.hourly))
+    fired = [i for i in range(len(data.bars))
              if entry_signal(i, data, EntryParams(max_sma_spread_pct=2.0))
              is not None]
     assert fired == []

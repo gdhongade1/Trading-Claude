@@ -59,24 +59,42 @@ from llreclaim.indicators.pivots import (                       # noqa: E402
 HOURLY = "60m"
 DAILY = "1d"
 
-# Enough hourly history to form a 200 SMA with room to trade afterwards, and
-# enough weekly/monthly bars for a CPR to exist at all.
-MIN_HOURLY = 250
+# The timeframes a trade can be taken on. The three CPRs stay daily/weekly/
+# monthly either way — on the daily board the daily CPR comes from the previous
+# session, which is what `d_bull_full` in the scanner registry also uses.
+TRADEABLE = (HOURLY, DAILY)
+
+# Enough history to form a 200 SMA with room to trade afterwards, and enough
+# weekly/monthly bars for a CPR to exist at all.
+MIN_BARS = 250
 MIN_WEEKLY = 3
 MIN_MONTHLY = 2
 
 
 @dataclass
 class SymbolData:
-    """Everything the strategy needs for one symbol, aligned to `hourly`."""
+    """Everything the strategy needs for one symbol, aligned to `bars`."""
 
     symbol: str
-    hourly: list[Bar]
+    # The bars being TRADED - hourly or daily, per `timeframe`.
+    bars: list[Bar]
+    timeframe: str
     daily_cpr: dict[date, Cpr]              # session -> CPR in force that day
     weekly_cpr: dict[tuple, Cpr]            # ISO (year, week) -> CPR in force
     monthly_cpr: dict[tuple, Cpr]           # (year, month) -> CPR in force
-    smas: list[dict[int, float] | None]     # per hourly bar, None while warming
-    swing_lows: list[float | None]          # per hourly bar, last CONFIRMED low
+    smas: list[dict[int, float] | None]     # per traded bar, None while warming
+    swing_lows: list[float | None]          # per traded bar, last CONFIRMED low
+
+    @property
+    def hourly(self) -> list[Bar]:
+        """Alias for `bars`, because `CPR/backtest/engine.py` reads `.hourly`.
+
+        The engine was written when the only timeframe was 1h and takes its
+        series from `data.hourly`. It is imported, never modified, so the name
+        has to exist — but storing daily bars in a field called `hourly` would
+        be a lie everywhere else in this package, hence the alias.
+        """
+        return self.bars
 
     def daily_at(self, day: date) -> Cpr | None:
         return self.daily_cpr.get(day)
@@ -139,23 +157,35 @@ def confirmed_swing_lows(bars: list[Bar], strength: int = 3
 
 def load(symbol: str, cache: BarCache,
          sma_periods: tuple[int, ...] = (20, 50, 200),
-         swing_strength: int = 3) -> SymbolData | None:
-    """Assemble one symbol, or None when it cannot support the strategy."""
-    hourly = cache.read(symbol, HOURLY)
+         swing_strength: int = 3,
+         timeframe: str = HOURLY) -> SymbolData | None:
+    """Assemble one symbol, or None when it cannot support the strategy.
+
+    `timeframe` is the series being traded. The SMAs and the swing lows are
+    measured on it — 200 bars means about 28 sessions of 1h bars but nearly a
+    year of daily ones, so the same three numbers describe different things and
+    the two are different strategies rather than one at two resolutions.
+    """
+    if timeframe not in TRADEABLE:
+        raise ValueError(f"timeframe must be one of {TRADEABLE}, "
+                         f"not {timeframe!r}")
+
+    bars = cache.read(symbol, timeframe)
     daily = cache.read(symbol, DAILY)
     weekly = cache.read(symbol, WEEKLY)
     monthly = cache.read(symbol, MONTHLY)
 
-    if (len(hourly) < MIN_HOURLY or len(daily) < 2
+    if (len(bars) < MIN_BARS or len(daily) < 2
             or len(weekly) < MIN_WEEKLY or len(monthly) < MIN_MONTHLY):
         return None
 
     return SymbolData(
         symbol=symbol,
-        hourly=hourly,
+        bars=bars,
+        timeframe=timeframe,
         daily_cpr=daily_levels_by_session(daily),
         weekly_cpr=levels_by_period(weekly, WEEKLY),
         monthly_cpr=levels_by_period(monthly, MONTHLY),
-        smas=rolling_smas(hourly, sma_periods),
-        swing_lows=confirmed_swing_lows(hourly, swing_strength),
+        smas=rolling_smas(bars, sma_periods),
+        swing_lows=confirmed_swing_lows(bars, swing_strength),
     )

@@ -68,11 +68,11 @@ def breakeven_win_pct(median_risk_pct: float, target_pct: float,
 
 
 def load_all(cache: BarCache, symbols: list[str], params: EntryParams,
-             quiet: bool = False) -> list:
+             timeframe: str = dataload.HOURLY, quiet: bool = False) -> list:
     out, thin = [], []
     for symbol in symbols:
         loaded = dataload.load(symbol, cache, params.sma_periods,
-                               params.swing_strength)
+                               params.swing_strength, timeframe)
         if loaded is None:
             thin.append(symbol)
         else:
@@ -81,11 +81,11 @@ def load_all(cache: BarCache, symbols: list[str], params: EntryParams,
         print(f"  loaded {len(out)} of {len(symbols)} symbols")
         if thin:
             # Said out loud rather than left as a silent shortfall: a symbol
-            # without 250 hourly bars or without a monthly CPR cannot produce a
+            # without 250 bars or without a monthly CPR cannot produce a
             # signal, and a quietly smaller universe looks like a quieter
             # strategy.
             print(f"  {len(thin)} too thin to test "
-                  f"(<{dataload.MIN_HOURLY} hourly bars or no CPR): "
+                  f"(<{dataload.MIN_BARS} {timeframe} bars or no CPR): "
                   f"{', '.join(thin[:8])}{' ...' if len(thin) > 8 else ''}")
     return out
 
@@ -196,6 +196,10 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--timeframe", default=dataload.HOURLY,
+                   choices=dataload.TRADEABLE,
+                   help="the series to trade. 60m or 1d - these are different "
+                        "strategies, not one at two resolutions")
     p.add_argument("--index", default=None, help="universe (default: fno)")
     p.add_argument("--symbol", action="append")
     p.add_argument("--limit-symbols", type=int, default=None)
@@ -223,6 +227,10 @@ def main(argv=None) -> int:
                         "within this %% of each other. 0 = off")
     p.add_argument("--split", action="store_true",
                    help="report both halves of the period separately")
+    p.add_argument("--from", dest="start", default=None,
+                   help="only entries on or after this date (YYYY-MM-DD)")
+    p.add_argument("--to", dest="end", default=None,
+                   help="only entries on or before this date (YYYY-MM-DD)")
     p.add_argument("--trades", action="store_true", help="list trades")
     p.add_argument("--slippage", type=float, default=0.05,
                    help="per leg %%, on top of statutory costs")
@@ -250,6 +258,7 @@ def main(argv=None) -> int:
     costs = Costs(slippage_pct=args.slippage)
 
     print(f"  cache {cache.root}")
+    label = "hourly" if args.timeframe == dataload.HOURLY else "daily"
     gates = [' (crossing only)' if params.require_cross else ' (every bar)']
     if params.require_fast_above_slow and len(params.sma_periods) > 1:
         gates.append(f", {min(params.sma_periods)} SMA above "
@@ -260,17 +269,23 @@ def main(argv=None) -> int:
     if params.max_sma_spread_pct > 0:
         gates.append(f", SMAs within {params.max_sma_spread_pct:g}% of "
                      f"each other")
-    print(f"  entry: hourly close above daily+weekly+monthly CPR and "
-          f"{'/'.join(str(p) for p in params.sma_periods)} SMA"
+    print(f"  entry: {label} close above daily+weekly+monthly CPR and "
+          f"{'/'.join(str(p) for p in params.sma_periods)} {label} SMA"
           f"{''.join(gates)}")
-    datasets = load_all(cache, symbols, params)
+    datasets = load_all(cache, symbols, params, args.timeframe)
     if not datasets:
         print("  nothing to test")
         return 1
 
-    spans = [d.hourly[0].ts.date() for d in datasets]
-    ends = [d.hourly[-1].ts.date() for d in datasets]
+    spans = [d.bars[0].ts.date() for d in datasets]
+    ends = [d.bars[-1].ts.date() for d in datasets]
     print(f"  period {min(spans)} -> {max(ends)}")
+
+    window = (date.fromisoformat(args.start) if args.start else None,
+              date.fromisoformat(args.end) if args.end else None)
+    if any(window):
+        print(f"  entries restricted to "
+              f"{window[0] or 'start'} -> {window[1] or 'end'}")
 
     targets = ([args.target] if not args.compare
                else [args.target] + [t for t in sorted(TARGETS)
@@ -279,7 +294,8 @@ def main(argv=None) -> int:
     rows, headline = [], None
     for target in targets:
         trades, signals, skipped = collect(datasets, args.stop, target,
-                                           params, costs, args.max_hold)
+                                           params, costs, args.max_hold,
+                                           start=window[0], end=window[1])
         row = row_for(trades, args.stop, target, costs)
         if row is not None:
             rows.append(row)

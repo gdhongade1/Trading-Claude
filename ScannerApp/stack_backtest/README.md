@@ -243,6 +243,75 @@ it needs either more history than the cache holds, or the same filter tested on
 daily bars, where compression has more room to mean something and three years
 buys far more independent setups per unit of noise.
 
+## The daily timeframe
+
+`--timeframe 1d` trades the daily series instead: the same condition, with SMAs
+and swing lows measured on daily bars, matching `d_bull_full` in the scanner
+registry. The daily cache runs **2012-02-08 → 2026-12-17** — 3,664 bars against
+the 60m cache's 5,214 over three years, so five times the span.
+
+These are different strategies, not one at two resolutions: 200 daily bars is
+nearly a year where 200 hourly bars is about 28 sessions. The median swing low
+also sits **9.87%** below entry rather than 2.87%, so a 3% target is 0.30R and
+the win rate has to be near 78% before costs.
+
+### The aggregate looks like the first real edge. It is not.
+
+| | value |
+|---|---|
+| trades | 23,157 |
+| win rate | 77.5% |
+| expectancy | **+0.012R** |
+| t | **+2.92** |
+| profit factor | **1.14** |
+| net | +6,124% |
+
+Positive, significant, and both split halves positive (+0.018 and +0.007). After
+four negative results that reads like the answer. Two checks say otherwise.
+
+**Sliced by era, the edge is a regime:**
+
+| window | n | win% | cf | exp R | t | PF |
+|---|---|---|---|---|---|---|
+| 2012–2016 | 5,618 | 77.5 | +0.6 | +0.015 | +1.76 | 1.13 |
+| 2017–2020 | 5,551 | 78.0 | +1.7 | +0.018 | +1.96 | 1.21 |
+| 2021–2023 | 6,429 | 80.4 | +3.3 | **+0.049** | **+6.65** | 1.34 |
+| 2024–2026 | 5,559 | 73.7 | −2.5 | **−0.038** | **−4.14** | 0.92 |
+
+The result is carried by 2021–2023 and is firmly negative in 2024–2026. Run over
+the same window as the hourly test (from 2023-12-06) the daily strategy gives
+−0.030R at t = −3.38, PF 0.95, and `cf` of **−1.8** — below a coin flip.
+
+**And the universe is survivorship-biased.** The 218 names are today's F&O
+constituents, tested back to 2012. Membership is granted to stocks that have
+already grown and stayed liquid, so a long-only strategy run on them over the
+2010s is partly backtesting a list of known winners. The bias loads onto exactly
+the early periods that show the gain, and it cannot be removed from this cache —
+fixing it needs historical F&O constituent lists, which are not held here.
+
+So the daily timeframe does not rescue the strategy. It reproduces the market's
+own direction over a rising decade, on a universe selected for having risen.
+
+### Compression on daily: the same signature, independently
+
+| spread | n | win% | **cf** | exp R | t | PF |
+|---|---|---|---|---|---|---|
+| ≤1.0% | 246 | 69.5 | +0.8 | −0.035 | −0.78 | 1.01 |
+| ≤2.0% | 797 | 72.8 | **+3.0** | +0.024 | +0.94 | 1.12 |
+| ≤3.0% | 1,576 | 73.1 | **+2.5** | +0.017 | +0.92 | 1.07 |
+| ≤5.0% | 3,503 | 74.1 | +1.9 | +0.020 | +1.56 | 1.11 |
+| ≤8.0% | 6,530 | 74.7 | +1.6 | +0.011 | +1.25 | 1.10 |
+| off | 23,157 | 77.5 | +0.8 | +0.012 | +2.92 | 1.14 |
+
+`cf` climbs from +0.8 to +3.0 as the cluster tightens — the same gradient, the
+same magnitude, on a different timeframe over a different fifteen years. Two
+independent confirmations that moving-average compression carries information
+the other three filters did not.
+
+It still does not convert into return. Expectancy is flat across the sweep and
+significance collapses as the sample shrinks (t from +2.92 to under 1). The
+filter buys a better coin flip and pays for it in trade count.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This
