@@ -141,12 +141,12 @@ def row_for(trades, stop: str, target: str, costs: Costs) -> dict | None:
 
 def print_table(rows, title: str) -> None:
     print(f"\n  {title}")
-    print(f"  {'stop':<11}{'target':<9}{'n':>6}{'win%':>7}{'be%':>7}{'edge':>7}"
+    print(f"  {'stop':<14}{'target':<9}{'n':>6}{'win%':>7}{'be%':>7}{'edge':>7}"
           f"{'cf':>7}{'exp R':>8}{'t':>7}{'PF':>6}{'risk%':>7}{'net%':>9}"
           f"{'holdbars':>9}{'maxDD_R':>9}{'amb%':>6}")
-    print("  " + "-" * 122)
+    print("  " + "-" * 125)
     for r in rows:
-        print(f"  {r['stop']:<11}{r['target']:<9}{r['n']:>6}{r['win']:>7.1f}"
+        print(f"  {r['stop']:<14}{r['target']:<9}{r['n']:>6}{r['win']:>7.1f}"
               f"{r['be']:>7.1f}{r['edge']:>+7.1f}{r['cf']:>+7.1f}"
               f"{r['exp_r']:>+8.3f}{r['t']:>+7.2f}{r['pf']:>6.2f}"
               f"{r['risk']:>7.2f}{r['net_pct']:>+9.0f}{r['hold']:>9.0f}"

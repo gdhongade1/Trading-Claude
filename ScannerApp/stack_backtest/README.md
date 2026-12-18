@@ -482,6 +482,60 @@ week**, not 2–3%. Reaching 2–3% weekly needs about ten times this per-trade
 edge; nothing here comes close, and the configurations that *look* like they
 might are the ones with 8 to 60 trades in a decade.
 
+## Nifty 500: the result holds, and then the years break it
+
+`--index nifty500` runs the same weekly configuration over 496 names (408 after
+88 are refused for thin history) instead of the 218 F&O constituents.
+
+| | F&O (218) | Nifty 500 (496) |
+|---|---|---|
+| trades | 3,113 | **5,420** |
+| per week | 4.0 | **7.0** |
+| win rate | 70.2% | 69.6% |
+| expectancy | +0.045R | **+0.031R** |
+| t | +2.83 | **+2.61** |
+| PF | 1.12 | 1.09 |
+| cf | −1.4 | **−4.0** |
+| halves | +0.032 / +0.057 | +0.028 / +0.033 |
+
+It survives the universe change: still positive, still significant, both halves
+positive, and the trade rate rises to 7 a week. It is also **weaker per trade**
+on the broader list, and `cf` falls from −1.4 to −4.0. That direction is itself
+evidence — part of what looked like edge on the F&O names was the F&O names,
+which are the larger, more liquid, already-successful end of the market.
+
+### Year by year, which is the view that matters
+
+| year | n | win% | exp R | t | PF | net% |
+|---|---|---|---|---|---|---|
+| 2016 | 376 | 70.2 | +0.013 | +0.32 | 1.01 | +13 |
+| 2017 | 518 | 76.4 | +0.145 | +3.84 | 1.62 | **+575** |
+| 2018 | 275 | 64.7 | −0.043 | −0.81 | 0.86 | −111 |
+| 2019 | 246 | 67.5 | −0.005 | −0.09 | 0.96 | −22 |
+| 2020 | 191 | 74.9 | +0.161 | +2.39 | 1.53 | +222 |
+| 2021 | 524 | 68.9 | +0.033 | +0.89 | 1.16 | +245 |
+| 2022 | 522 | 64.8 | −0.080 | −2.14 | 0.74 | −437 |
+| 2023 | 779 | 78.6 | +0.182 | +5.95 | 1.88 | **+1162** |
+| 2024 | 794 | 65.2 | −0.030 | −1.00 | 0.89 | −262 |
+| 2025 | 625 | 67.2 | −0.035 | −0.98 | 0.84 | −281 |
+| 2026 | 548 | 65.7 | −0.007 | −0.19 | 1.08 | +124 |
+
+Six profitable years against five losing ones — and:
+
+- the two best years, **2023 (+1162%) and 2017 (+575%), total +1737%**;
+- **all nine other years combined come to −509%**;
+- the last three years come to **−419%**.
+
+Remove two years out of eleven and the strategy loses money. That is not an
+edge with variance around it; it is a long-only momentum strategy that pays in
+strongly trending years and bleeds in the rest, which is why the aggregate
+t-statistic of +2.61 is misleading — it treats 5,420 trades as independent when
+they are overwhelmingly driven by a handful of market-wide moves.
+
+**This is where the project stops.** The entry condition, on every timeframe,
+target, stop and filter tested, reduces to a position in the Indian market's own
+direction. Nothing found here separates it from that.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This
