@@ -38,7 +38,7 @@ python3 dow.py backtest --no-dow                                 # drop the down
 python3 dow.py excursion                                         # how far losers ran before turning round
 python3 dow.py scan                                              # names that broke out today
 python3 dow.py scan --all                                        # also the armed-but-unbroken ones
-python3 -m pytest tests/ -q                                      # 59 tests, no network
+python3 -m pytest tests/ -q                                      # 69 tests, no network
 ```
 
 | flag | meaning |
@@ -202,7 +202,30 @@ LLReclaim/data/bars ──> CPR (bars, cache, CPR maths, derived W/M, refresh)
 This project owns **no data, no cache, no fetcher and no simulator**. It adds
 `structure.py` — when is a reversal armed, and at what level — plus the two
 gates and the exit menu, and injects them into CPR's engine through its
-`Rules` seam. That seam is the only change made outside this folder (~15 lines
+`Rules` seam.
+
+### `structure.py` serves both directions; only one is measured
+
+`armed_levels(..., side="short")` reads the same structure upside down: an
+**uptrend** of higher highs and higher lows, armed at the most recent confirmed
+swing **low**, whose break downward says Dow has turned. `SwingStructureTrend`
+already had `is_uptrend()`, so the mirror needed no new structure logic.
+
+Both sides watch the **same two pivots** — only which is the trigger and which
+is the stop changes — so `Armed` stores `high` and `swing_low` under their
+literal names on both sides and the `trigger`/`stop` properties do the
+interpreting. Storing a low in a field called `high` is the sort of quiet
+mislabel this toolchain keeps paying for.
+
+The part that needed care is the **re-arm pivot**. On the long side a new swing
+high is a fresh untraded level; on the short side it is a new swing *low*. Bump
+`level_id` on the wrong one and a level the caller has already filled re-arms
+behind its back — the same trade-count inflation the disarm rule exists to
+prevent, but harder to see, because the levels themselves stay correct.
+
+**Everything measured in this README is the long side.** The short side exists
+because ScannerApp asks for a Dow breakdown watchlist; it has tests for its
+shape and no backtest, no ablation and no control behind it. That seam is the only change made outside this folder (~15 lines
 in `CPR/backtest/engine.py`, default behaviour unchanged, CPR's 107 tests
 still pass).
 

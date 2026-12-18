@@ -15,6 +15,22 @@ While a downtrend holds, two levels matter:
 - the **most recent confirmed swing low** — the last lower low, which is
   where a Dow stop belongs.
 
+### Both directions, from one pass
+
+`side="short"` reads the same structure upside down: an **uptrend** of higher
+highs and higher lows, armed at the most recent confirmed swing **low**, whose
+break downward says the trend has turned. `SwingStructureTrend` already had
+`is_uptrend()`, so the mirror needed no new structure logic.
+
+What it did need care with is the **re-arm pivot**. On the long side a new swing
+high is a fresh untraded level; on the short side it is a new swing *low*. Bump
+`level_id` on the wrong one and a level the caller has already filled re-arms
+behind its back, which is the same trade-count inflation the disarm rule exists
+to prevent — only harder to see, because the levels themselves stay correct.
+
+Only the long side is backtested (see `README.md`). The short side is a
+structural mirror of it and carries no measurement at all.
+
 ### The part that is easy to get wrong, and that I got wrong first
 
 A swing high at bar `i` with strength `N` is not knowable until bar `i+N` has
@@ -52,46 +68,106 @@ from llreclaim.indicators.trend import (                           # noqa: E402
 )
 
 
+LONG, SHORT = "long", "short"
+
+
 @dataclass(frozen=True, slots=True)
 class Armed:
-    """What a daily downtrend offers the hourly timeframe to trade."""
+    """What a daily trend offers the hourly timeframe to trade.
 
-    high: float          # the lowest high: break this and Dow says it turned
-    swing_low: float     # the last lower low: where the Dow stop belongs
-    high_session: date   # the session the swing high itself occurred on
-    level_id: int        # increments with each new swing high; disarm key
+    ### The fields are the raw pivots; the properties are the reading
+
+    Both setups watch the SAME two levels — the most recent confirmed swing
+    high and the most recent confirmed swing low. What the side changes is only
+    which of them is the trigger and which is the stop:
+
+        long   downtrend, break UP   through the swing high; stop at the low
+        short  uptrend,   break DOWN through the swing low;  stop at the high
+
+    So `high` and `swing_low` keep their literal meaning on both sides and
+    nothing is ever stored under a name that is not true of it. `trigger` and
+    `stop` do the interpreting. Storing the trigger in a field called `high`
+    when it is a low is precisely the kind of quiet mislabel that this
+    toolchain keeps paying for, and it costs nothing to avoid here.
+    """
+
+    high: float                  # the swing high, whichever side is armed
+    swing_low: float             # the swing low, whichever side is armed
+    high_session: date           # the session the swing high occurred on
+    level_id: int                # increments with each new TRIGGER pivot
+    side: str = LONG
+    low_session: date | None = None   # the session the swing low occurred on
+
+    @property
+    def is_long(self) -> bool:
+        return self.side == LONG
+
+    @property
+    def trigger(self) -> float:
+        """The level whose break says Dow has turned."""
+        return self.high if self.is_long else self.swing_low
+
+    @property
+    def stop(self) -> float:
+        """The opposite pivot, where the Dow stop belongs."""
+        return self.swing_low if self.is_long else self.high
+
+    @property
+    def trigger_session(self) -> date | None:
+        return self.high_session if self.is_long else self.low_session
+
+    def broken_by(self, close: float) -> bool:
+        """Has `close` taken the trigger out?
+
+        Strict, both ways: a close sitting exactly on the level has not broken
+        it. Dow asks for a decisive move through, and `>=` would arm on a touch.
+        """
+        return close > self.trigger if self.is_long else close < self.trigger
 
     @property
     def depth_pct(self) -> float:
-        """How far the stop sits below the trigger, as a percentage of it."""
-        if self.high <= 0:
+        """How far the stop sits from the trigger, as a percentage of it."""
+        if self.trigger <= 0:
             return 0.0
-        return (self.high - self.swing_low) / self.high * 100.0
+        return abs(self.stop - self.trigger) / self.trigger * 100.0
 
 
 def armed_levels(daily: list, strength: int = 3, swings: int = 2,
-                 require_downtrend: bool = True) -> dict[date, Armed]:
+                 require_trend: bool = True, side: str = LONG
+                 ) -> dict[date, Armed]:
     """session -> the Dow level armed for it, already shifted one session.
 
     `strength` is the pivot half-width in daily bars; `swings` is how many
-    consecutive lower highs and lower lows the downtrend must show.
+    consecutive lower highs and lower lows the trend must show.
 
-    `require_downtrend=False` is the **ablation**, not an alternative setting.
-    It keeps the same levels — the last confirmed pivot high and pivot low —
-    but arms them whatever the structure is doing. The difference between the
-    two runs is exactly what Dow's "lower highs and lower lows" is worth; with
-    it off, the setup degrades to "break the last swing high", which is a
-    different and much more common thing.
+    `side` picks which reversal is being watched for. **It changes the trend
+    required and the pivot that re-arms, not the levels** — both sides track
+    the same two pivots:
+
+        long   a DOWNTREND must hold, and a new swing HIGH re-arms
+        short  an UPTREND   must hold, and a new swing LOW  re-arms
+
+    `require_trend=False` is the **ablation**, not an alternative setting. It
+    keeps the same levels — the last confirmed pivot high and pivot low — but
+    arms them whatever the structure is doing. The difference between the two
+    runs is exactly what Dow's "lower highs and lower lows" is worth; with it
+    off, the setup degrades to "break the last swing high", which is a different
+    and much more common thing.
 
     A session is absent from the result when nothing was armed for it, or when
     either pivot was still unknown.
     """
+    if side not in (LONG, SHORT):
+        raise ValueError(f"side must be {LONG!r} or {SHORT!r}, not {side!r}")
+    long = side == LONG
+
     detector = PivotDetector(strength=strength)
     structure = SwingStructureTrend(pivots=swings)
 
     last_high: float | None = None
     last_high_session: date | None = None
     last_low: float | None = None
+    last_low_session: date | None = None
     level_id = 0
 
     # EVERY session goes into `computed`, carrying None when nothing is armed.
@@ -103,22 +179,30 @@ def armed_levels(daily: list, strength: int = 3, swings: int = 2,
         for pivot in detector.update(bar):
             if pivot.kind is PivotKind.HIGH:
                 structure.on_pivot_high(pivot.price)
-                # A new swing high replaces the old one AND re-arms: this is
-                # a fresh level that has not been traded.
-                if pivot.price != last_high:
+                # A new TRIGGER pivot replaces the old one AND re-arms: it is a
+                # fresh level that has not been traded. Which pivot that is
+                # depends on the side, and incrementing on the wrong one would
+                # re-arm a level the caller has already filled.
+                if long and pivot.price != last_high:
                     level_id += 1
                 last_high = pivot.price
                 last_high_session = pivot.bar.session
             else:
                 structure.on_pivot_low(pivot.price)
+                if not long and pivot.price != last_low:
+                    level_id += 1
                 last_low = pivot.price
+                last_low_session = pivot.bar.session
 
+        in_trend = (structure.is_downtrend() if long
+                    else structure.is_uptrend())
         armed = None
         if (last_high is not None and last_low is not None
                 and last_low < last_high
-                and (structure.is_downtrend() or not require_downtrend)):
+                and (in_trend or not require_trend)):
             armed = Armed(high=last_high, swing_low=last_low,
-                          high_session=last_high_session, level_id=level_id)
+                          high_session=last_high_session, level_id=level_id,
+                          side=side, low_session=last_low_session)
         computed.append((bar.session, armed))
 
     # Each session gets the level that was knowable at the PREVIOUS close.

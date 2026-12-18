@@ -163,8 +163,11 @@ def load(symbol: str, cache: BarCache, *, strength: int = 3, swings: int = 2,
         return None
     monthly = levels_by_period(cache.read(symbol, MONTHLY), MONTHLY)
 
+    # This project IS the downtrend breakout, so it keeps saying
+    # `require_downtrend` at its own boundary; `structure.py` serves both sides
+    # and so names the same switch for the trend each one needs.
     armed = armed_levels(daily, strength=strength, swings=swings,
-                         require_downtrend=require_downtrend)
+                         require_trend=require_downtrend)
     data = SymbolData(symbol=symbol, hourly=hourly, weekly_cpr=weekly,
                       monthly_cpr=monthly, armed=armed,
                       atr=daily_atr(daily, atr_period),
