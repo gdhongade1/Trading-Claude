@@ -1,0 +1,214 @@
+"""One tick, start to finish: fetch, scan, store. The only writer.
+
+`api.py` and `schedule.py` both need to fire a tick, and they must not be able
+to fire the same one twice at once — a manual POST landing on top of the 11:10
+scheduled run would fetch the same symbols twice and write two runs for the same
+bar. A single lock here is cheaper than making every layer below reentrant, and
+the second caller gets the first one's result rather than a duplicate.
+
+Keeping this between the runner and the API also keeps `runner.py` ignorant of
+the database: the runner's job is to answer "what fires right now", and whether
+that answer is persisted is not its business.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from datetime import datetime
+
+from . import config, live, registry, runner
+from .runner import ScanRun
+from .session import DAILY, HOURLY, IST, WEEKLY
+from .store import RunRow, Store
+
+log = logging.getLogger("service")
+
+TIMEFRAMES = (HOURLY, DAILY, WEEKLY)
+
+# A second request for the same timeframe within this window gets the first
+# one's result. Comfortably shorter than the gap between scheduled ticks, and
+# long enough to cover a full F&O scan, so a POST arriving while one runs waits
+# rather than duplicating it.
+DEDUPE_SECONDS = 45
+
+# What the UI and the schedule call each timeframe, vs the cache interval.
+NAMES = {"hourly": HOURLY, "daily": DAILY, "weekly": WEEKLY}
+LABELS = {v: k for k, v in NAMES.items()}
+
+
+def interval_of(name: str) -> str:
+    """Accept either 'hourly' or '60m'. The UI speaks the former."""
+    key = (name or "").strip().lower()
+    if key in NAMES:
+        return NAMES[key]
+    if key in LABELS:
+        return key
+    raise ValueError(f"unknown timeframe {name!r}; "
+                     f"try one of {', '.join(NAMES)}")
+
+
+@dataclass(frozen=True, slots=True)
+class TickResult:
+    run_id: int
+    run: ScanRun
+
+    def as_dict(self) -> dict:
+        return {"run_id": self.run_id,
+                "timeframe": LABELS.get(self.run.timeframe, self.run.timeframe),
+                "status": self.run.status, "note": self.run.note,
+                "fired_at": self.run.fired_at.isoformat(),
+                "bar_labels": self.run.bar_labels,
+                "warnings": list(self.run.warnings),
+                "scanned": self.run.scanned, "hits": len(self.run.hits)}
+
+
+class Service:
+    def __init__(self, settings=None, cache=None, store: Store | None = None,
+                 symbols: list[str] | None = None) -> None:
+        self.settings = settings or config.settings()
+        self._cache = cache
+        self._symbols = symbols
+        self.store = store or Store(self.settings.store_path)
+        self._lock = threading.Lock()
+        self._last: dict[str, TickResult] = {}
+
+    # Resolved lazily so constructing a Service cannot fail on a missing cache,
+    # which would take the whole API down rather than one endpoint.
+    @property
+    def cache(self):
+        if self._cache is None:
+            self._cache = config.bar_cache()
+        return self._cache
+
+    @property
+    def symbols(self) -> list[str]:
+        if self._symbols is None:
+            self._symbols = config.universe()
+        return self._symbols
+
+    # --- the tick ---------------------------------------------------------- #
+
+    def tick(self, timeframe: str, now: datetime | None = None, *,
+             fetch_live: bool = True) -> TickResult:
+        interval = interval_of(timeframe)
+        now = now or datetime.now(IST)
+
+        with self._lock:
+            # Serialised, then deduplicated: a manual POST that queued behind
+            # the 11:10 scheduled run gets that run's answer instead of
+            # refetching the same symbols for the same bar.
+            recent = self._last.get(interval)
+            if recent is not None and recent.run.fired_at <= now and \
+                    (now - recent.run.fired_at).total_seconds() < DEDUPE_SECONDS:
+                log.info("%s tick %ds ago; reusing run %d", interval,
+                         int((now - recent.run.fired_at).total_seconds()),
+                         recent.run_id)
+                return recent
+
+            run = runner.run(interval, self.cache, self.symbols, now,
+                             fetch_live=fetch_live,
+                             sma_periods=self.settings.sma_periods)
+            run_id = self.store.save(run)
+            result = TickResult(run_id=run_id, run=run)
+            self._last[interval] = result
+            log.info("%s run %d: %s, %d hits", interval, run_id, run.status,
+                     len(run.hits))
+            return result
+
+    # --- reading ----------------------------------------------------------- #
+
+    def board(self, timeframe: str) -> dict:
+        """The latest run for a timeframe, grouped by scanner, for the UI.
+
+        Reports the newest run AND the newest successful one. When a tick found
+        no new data the UI must be able to show that fact *and* say which
+        earlier run the board below belongs to — not silently present the older
+        board under the newer time.
+        """
+        interval = interval_of(timeframe)
+        newest = self.store.latest(interval)
+        shown = newest if (newest and newest.ok) else \
+            self.store.latest(interval, only_ok=True)
+
+        hits = self.store.hits(shown.id) if shown else []
+        grouped: dict[str, list] = {s.id: [] for s in
+                                    registry.for_timeframe(interval)}
+        for hit in hits:
+            grouped.setdefault(hit.scanner_id, []).append(hit)
+
+        return {
+            "timeframe": LABELS.get(interval, interval),
+            "checked": newest.as_dict() if newest else None,
+            "showing": shown.as_dict() if shown else None,
+            "stale": bool(newest and shown and newest.id != shown.id),
+            "scanners": [
+                {**_scanner_dict(s),
+                 "hits": [h.as_row for h in
+                          sorted(grouped.get(s.id, []),
+                                 key=lambda h: h.distance_pct)]}
+                for s in registry.for_timeframe(interval)],
+        }
+
+    def health(self) -> dict:
+        """Is the data current and did the last tick of each timeframe work?
+
+        Cache freshness is reported per interval because a stale cache is the
+        failure that produces confident wrong answers: the arithmetic is right,
+        the bar is old, and nothing raises.
+        """
+        now = datetime.now(IST)
+        out: dict = {"now": now.isoformat(),
+                     "universe": self.settings.universe,
+                     "runs": self.store.last_run_per_timeframe()}
+        try:
+            out["symbols"] = len(self.symbols)
+            cache = self.cache
+            out["cache_root"] = str(cache.root)
+            out["cache"] = {iv: _freshness(cache, self.symbols, iv)
+                            for iv in (HOURLY, DAILY)}
+        except Exception as exc:                      # noqa: BLE001
+            out["cache_error"] = f"{type(exc).__name__}: {exc}"
+        out["live_store"] = {iv: live.store_status(iv)
+                             for iv in (HOURLY, DAILY)}
+        # Imported here, not at module scope: schedule.py imports service.py.
+        from .schedule import LAST_SETTLE
+        out["settle"] = {
+            "at": str(self.settings.settle.at) if self.settings.settle.at
+                  else None,
+            "intervals": list(self.settings.settle.intervals),
+            "last": LAST_SETTLE.get("report"),
+        }
+        return out
+
+
+def _scanner_dict(s: registry.Scanner) -> dict:
+    return {"id": s.id, "timeframe": LABELS.get(s.timeframe, s.timeframe),
+            "side": s.side.value, "label": s.label, "group": s.group,
+            "mode": s.mode.value,
+            "above_cprs": list(s.above_cprs), "below_cprs": list(s.below_cprs),
+            "short_of_cprs": list(s.short_of_cprs),
+            "above_smas": list(s.above_smas), "below_smas": list(s.below_smas),
+            "narrow_cpr": s.narrow_cpr, "max_width_pct": s.max_width_pct,
+            "squeeze_cpr": s.squeeze_cpr,
+            "max_cluster_pct": s.max_cluster_pct}
+
+
+def _freshness(cache, symbols: list[str], interval: str, probe: int = 12
+               ) -> dict:
+    newest = None
+    missing = 0
+    for symbol in symbols[:probe]:
+        bars = cache.read(symbol, interval)
+        if not bars:
+            missing += 1
+            continue
+        if newest is None or bars[-1].session > newest:
+            newest = bars[-1].session
+    return {"newest_session": str(newest) if newest else None,
+            "probed": min(probe, len(symbols)), "missing": missing}
+
+
+def scanners() -> list[dict]:
+    return [_scanner_dict(s) for s in registry.SCANNERS]

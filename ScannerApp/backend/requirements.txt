@@ -1,0 +1,20 @@
+# Scanner app backend.
+#
+# The scanning logic, the bar cache and the fetcher come from the three sibling
+# projects (see config/settings.yaml), so their dependencies — pandas, pyarrow,
+# yfinance — are already installed by those. Listed here too, because this app
+# fails without them and a reader should not have to infer that from an import.
+
+fastapi>=0.115
+uvicorn[standard]>=0.32
+APScheduler>=3.10,<4
+PyYAML>=6.0
+
+# Shared with CPR / LLReclaim / DowBreakout.
+pandas>=2.0
+pyarrow>=14.0
+yfinance>=0.2.40
+
+# Tests.
+pytest>=8.0
+httpx>=0.27          # FastAPI's TestClient

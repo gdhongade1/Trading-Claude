@@ -1,0 +1,823 @@
+"""The scanners, declared as data, and the one function that evaluates them.
+
+### Why data and not thirty functions
+
+The requested list is thirty lines, but it is five conditions recombined. Each
+line is "price on a given side of some CPRs and some moving averages, read off
+either the closed or the forming candle". Written as thirty functions that is
+thirty places for a typo to hide; written as thirty rows it is a table you can
+read against the original list and check.
+
+### Separate above_ and below_ sets
+
+The obvious shape — one `smas=(20, 50, 200)` tuple — cannot express the weekly
+timeframe, which asks for "above 20, below 50" and, separately, "above 50,
+below 200". A single tuple says which averages matter but not which side of
+each the price must sit on, so those rows would have been quietly
+unrepresentable. Splitting the sets covers all three timeframes, and
+`UNDERMONTH` ("above daily and weekly CPR but still below monthly") falls out
+of the same shape through `below_cprs`.
+
+### The barrier
+
+A scanner names several conditions but only one binds: whichever level is
+hardest to clear. That idea is lifted from `cprscan.swing`, and it matters for
+reading the output — a name needing 0.2% to clear its weekly TC is a different
+proposition from one needing 8% to clear its 200 SMA.
+
+    long  : barrier = MAX(every level that must be exceeded)
+    short : barrier = MIN(every level that must be undercut)
+
+`distance_pct` is signed from the trade's point of view: positive means the
+condition is met by that margin, and for an ABOUT_TO_CLOSE scanner it says how
+much room there is before the close could take it back.
+
+### A missing level is a refusal
+
+If a scanner asks about the monthly CPR and the monthly period is still
+forming, or about the 200 SMA on a symbol with 150 bars, the scanner does not
+fire. It does not fire on the remaining conditions either. Admitting those
+would mix tested and untested names into one list, which is the failure an
+explicit condition set is meant to prevent.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+from .session import DAILY, HOURLY, MONTHLY, WEEKLY
+
+
+class Side(str, Enum):
+    LONG = "bullish"
+    SHORT = "bearish"
+    NEUTRAL = "neutral"       # narrow CPR and squeeze: direction-free
+
+    @property
+    def dow(self) -> str:
+        """The same side in `dowbreak.structure`'s vocabulary.
+
+        Translated here rather than at each call site so the two spellings meet
+        in exactly one place.
+        """
+        if self is Side.NEUTRAL:
+            raise ValueError("a Dow level is always directional")
+        return "long" if self is Side.LONG else "short"
+
+
+class Mode(str, Enum):
+    CLOSED = "closed"                 # read the last COMPLETED candle
+    ABOUT_TO_CLOSE = "about_to_close"  # read the candle still forming
+
+    @property
+    def forming(self) -> bool:
+        return self is Mode.ABOUT_TO_CLOSE
+
+
+@dataclass(frozen=True, slots=True)
+class Scanner:
+    id: str
+    timeframe: str
+    side: Side
+    label: str
+    above_cprs: tuple[str, ...] = ()
+    below_cprs: tuple[str, ...] = ()
+    above_smas: tuple[int, ...] = ()
+    below_smas: tuple[int, ...] = ()
+    # CPRs price has NOT yet cleared, in this scanner's direction — the levels
+    # still ahead of the trade. For a long that is "close <= TC", for a short
+    # "close >= BC". Distinct from `below_cprs`, which means below the whole
+    # range; see `_required`.
+    short_of_cprs: tuple[str, ...] = ()
+
+    # --- structural conditions ------------------------------------------- #
+    # These ask about the LEVELS rather than about where price sits relative
+    # to them, so they are checked separately and cannot produce a barrier.
+
+    # "Narrow CPR": the named interval's range is tighter than max_width_pct
+    # of its originating close. A narrow CPR says the previous period closed
+    # near the middle of its range, which is the shape that precedes a move.
+    narrow_cpr: str = ""
+    max_width_pct: float = 0.0
+
+    # "Tight picture" / squeeze: the named CPR's two edges and every SMA below
+    # all sit within max_cluster_pct of the lowest of them, AND price is inside
+    # that band. Lifted from swing.py, which measures exactly these five levels.
+    squeeze_cpr: str = ""
+    squeeze_smas: tuple[int, ...] = ()
+    max_cluster_pct: float = 0.0
+
+    # --- Dow structure ---------------------------------------------------- #
+    # Neither of the two kinds above. The level comes from `dowbreak.structure`
+    # — the most recent confirmed swing high while a daily downtrend holds, or
+    # the swing low while an uptrend does — so it is directional and it DOES
+    # produce a barrier, but it is not a CPR or an average and the registry
+    # cannot name it as a number. `dow=True` says "ask the view for it".
+    dow: bool = False
+
+    mode: Mode = Mode.CLOSED
+    group: str = ""
+
+    @property
+    def sma_periods(self) -> tuple[int, ...]:
+        return tuple(sorted(set(self.above_smas) | set(self.below_smas)
+                            | set(self.squeeze_smas)))
+
+    @property
+    def cpr_intervals(self) -> tuple[str, ...]:
+        named = set(self.above_cprs) | set(self.below_cprs) \
+            | set(self.short_of_cprs)
+        named.update(i for i in (self.narrow_cpr, self.squeeze_cpr) if i)
+        return tuple(sorted(named))
+
+    @property
+    def has_structural(self) -> bool:
+        return bool(self.narrow_cpr or self.squeeze_cpr)
+
+    @property
+    def has_directional(self) -> bool:
+        return bool(self.above_cprs or self.below_cprs or self.short_of_cprs
+                    or self.above_smas or self.below_smas)
+
+    @property
+    def is_dow(self) -> bool:
+        """True when the Dow level is this scanner's whole test.
+
+        Combining `dow` with CPR or SMA conditions is not supported and no
+        scanner asks for it: the Dow setup is a statement about structure, and
+        bolting an average onto it would make a list whose name no longer says
+        what it contains.
+        """
+        return self.dow and not (self.has_structural or self.has_directional)
+
+    @property
+    def is_structural(self) -> bool:
+        """True when this scanner's ONLY tests are about the levels themselves.
+
+        Those scanners are direction-free — a narrow range is narrow and a
+        cluster is tight whichever way you intend to trade it — so they appear
+        ONCE rather than mirrored per side, or the counts double-count.
+
+        Both halves matter. A scanner with no conditions at all has nothing
+        structural either, so it must fall through to the directional path and
+        be refused there, rather than being treated as a structural hit with no
+        measurement to report.
+        """
+        return self.has_structural and not self.has_directional
+
+
+@dataclass(frozen=True, slots=True)
+class Hit:
+    symbol: str
+    scanner_id: str
+    close: float
+    barrier: float
+    barrier_name: str
+    # The number the list is ordered by, ASCENDING, and what it means. One sort
+    # serves all three scanner kinds because smallest is most interesting in
+    # every case, but it does not mean the same thing in each, so the name
+    # travels with the number rather than being assumed by the reader:
+    #
+    #   clear by  - % past the binding level. Smallest = just crossed, stop
+    #               still close behind, move still ahead.
+    #   width     - the CPR's range as % of close. Smallest = tightest coil.
+    #   spread    - the level cluster's span. Smallest = most compressed.
+    distance_pct: float
+    metric_name: str = "clear by"
+    bar_label: str = ""
+
+    @property
+    def as_row(self) -> dict:
+        return {"symbol": self.symbol, "close": round(self.close, 2),
+                "barrier": round(self.barrier, 2),
+                "barrier_name": self.barrier_name,
+                "distance_pct": round(self.distance_pct, 2),
+                "metric_name": self.metric_name,
+                "bar": self.bar_label}
+
+
+class Test(str, Enum):
+    """How price must sit relative to a level.
+
+    `ABOVE`/`BELOW` are strict — touching a level is not clearing it. The two
+    `NOT_` forms are their negations and therefore allow equality, which is not
+    a detail: `swing.py` writes "short of the monthly" as
+    `not side.beyond(close, tc)`, so a close sitting exactly on the monthly TC
+    has NOT cleared it and still counts.
+    """
+
+    ABOVE = "above"
+    BELOW = "below"
+    NOT_ABOVE = "not_above"      # close <= level: the level is still ahead
+    NOT_BELOW = "not_below"      # close >= level: has not broken down through
+
+    @property
+    def is_upside(self) -> bool:
+        """Does satisfying this test put price on the high side of the level?"""
+        return self in (Test.ABOVE, Test.NOT_BELOW)
+
+    def holds(self, close: float, level: float) -> bool:
+        if self is Test.ABOVE:
+            return close > level
+        if self is Test.BELOW:
+            return close < level
+        if self is Test.NOT_ABOVE:
+            return close <= level
+        return close >= level
+
+
+def _required(scanner: Scanner, view) -> list[tuple[str, float, Test]] | None:
+    """(name, level, test) for every condition, or None if any is unknowable."""
+    out: list[tuple[str, float, Test]] = []
+
+    for interval in scanner.above_cprs:
+        cpr = view.cpr(interval)
+        if cpr is None:
+            return None
+        # "Above the CPR" means above the whole range, which is its top edge.
+        # TC and BC are labelled by value in cprscan, so TC is the top.
+        out.append((f"{_short(interval)} TC", cpr.tc, Test.ABOVE))
+
+    for interval in scanner.below_cprs:
+        cpr = view.cpr(interval)
+        if cpr is None:
+            return None
+        out.append((f"{_short(interval)} BC", cpr.bc, Test.BELOW))
+
+    # "Short of" is NOT the same as "below", and conflating them is a real bug
+    # rather than a shade of meaning. Below the monthly CPR means below its
+    # BOTTOM edge — below the whole range. Short of the monthly CPR means it has
+    # not cleared the TOP edge, so anywhere beneath that counts, including
+    # inside the range. Measured on the F&O list at 13:15 on 18-Dec: the wrong
+    # reading matched 0 long names and 3 short ones; the right one, 5 and 7.
+    for interval in scanner.short_of_cprs:
+        cpr = view.cpr(interval)
+        if cpr is None:
+            return None
+        if scanner.side is Side.SHORT:
+            out.append((f"{_short(interval)} BC", cpr.bc, Test.NOT_BELOW))
+        else:
+            out.append((f"{_short(interval)} TC", cpr.tc, Test.NOT_ABOVE))
+
+    for period in scanner.above_smas:
+        v = view.smas.get(period)
+        if v is None:
+            return None
+        out.append((f"SMA{period}", v, Test.ABOVE))
+
+    for period in scanner.below_smas:
+        v = view.smas.get(period)
+        if v is None:
+            return None
+        out.append((f"SMA{period}", v, Test.BELOW))
+
+    return out or None
+
+
+def _short(interval: str) -> str:
+    return {DAILY: "daily", WEEKLY: "weekly", MONTHLY: "monthly"}.get(
+        interval, interval)
+
+
+def _narrow(scanner: Scanner, view) -> tuple[float, float] | None:
+    """(width_pct, the CPR's top edge), or None when it is not narrow enough.
+
+    Width comes from `Cpr.width_pct`, which is `(TC - BC) / close` — a
+    percentage, so one threshold means the same on a Rs 100 stock and a
+    Rs 25,000 one. Not recomputed here: the identity `TC - BC = 2|C - mid|/3`
+    is not obvious, and a second derivation of it would be a second chance to
+    get it wrong.
+    """
+    cpr = view.cpr(scanner.narrow_cpr)
+    if cpr is None:
+        return None
+    width = cpr.width_pct
+    if width > scanner.max_width_pct:
+        return None
+    return width, cpr.tc
+
+
+def _squeeze(scanner: Scanner, view) -> tuple[float, float, float] | None:
+    """(spread_pct, band low, band high), or None when it is not squeezed.
+
+    The same five levels `swing.py` measures: the CPR's two edges and the three
+    SMAs. Price must sit INSIDE the band — a cluster price has already left is
+    a breakout that happened, not a coil waiting to.
+    """
+    cpr = view.cpr(scanner.squeeze_cpr)
+    if cpr is None:
+        return None
+    levels = [cpr.tc, cpr.bc]
+    for period in scanner.squeeze_smas:
+        value = view.smas.get(period)
+        if value is None:
+            return None
+        levels.append(value)
+
+    lo, hi = min(levels), max(levels)
+    if lo <= 0:
+        return None
+    spread = (hi - lo) / lo * 100.0
+    if spread > scanner.max_cluster_pct:
+        return None
+    if not lo <= view.close <= hi:
+        return None
+    return spread, lo, hi
+
+
+def _dow_hit(scanner: Scanner, view) -> Hit | None:
+    """A Dow reversal that happened on THIS bar, or None.
+
+    ### The break has to be new
+
+    `broken_by(close)` alone would report every name that has ever taken its
+    armed level and kept going, so a stock that broke out in November and
+    trended all December would sit on the list for weeks. That is the same
+    inflation `structure.py`'s disarm rule exists to stop — "be long an uptrend"
+    wearing a setup's name — only in list form instead of trade-count form.
+
+    So the previous bar of this timeframe must still have been on the other
+    side of the SAME level. No tunable freshness window is needed, because the
+    schedule reads every completed candle exactly once: the 10:15 hourly bar is
+    read by the 11:10 tick and by no other, so a break is reported once, on the
+    tick that first sees it. Earlier breaks stay in the persisted run history
+    rather than padding today's board.
+    """
+    level = view.dow.get(scanner.side.dow)
+    if level is None:
+        return None                 # nothing armed: no trend, or still warming
+    if not level.broken_by(view.close):
+        return None
+    if view.prev_close is not None and level.broken_by(view.prev_close):
+        return None                 # already through it last bar - not news
+
+    name = "Dow swing high" if scanner.side is Side.LONG else "Dow swing low"
+    trigger = level.trigger
+    distance = abs(view.close - trigger) / view.close * 100.0
+    return Hit(symbol=view.symbol, scanner_id=scanner.id, close=view.close,
+               barrier=trigger, barrier_name=name, distance_pct=distance,
+               bar_label=view.choice.label)
+
+
+def evaluate(scanner: Scanner, view) -> Hit | None:
+    """Does `scanner` fire on `view`? The barrier comes back with the hit."""
+    close = view.close
+
+    if scanner.is_dow:
+        return _dow_hit(scanner, view)
+
+    # Structural conditions first: they are cheaper than the level comparisons
+    # and, for a direction-free scanner, they are the whole test.
+    width = band = None
+    if scanner.narrow_cpr:
+        width = _narrow(scanner, view)
+        if width is None:
+            return None
+    if scanner.squeeze_cpr:
+        band = _squeeze(scanner, view)
+        if band is None:
+            return None
+
+    if scanner.is_structural:
+        return _structural_hit(scanner, view, width, band)
+
+    conditions = _required(scanner, view)
+    if conditions is None:
+        return None
+    for _, level, test in conditions:
+        if not test.holds(close, level):
+            return None
+
+    # Every condition holds. The binding one is the hardest to have cleared:
+    # the highest level price got above, or the lowest it got below.
+    #
+    # Only the STRICT tests are candidates. A level price has merely not
+    # reached — "short of the monthly" — was never cleared, so naming it the
+    # barrier would report a level the trade has not passed as though it had.
+    exceeded = [(n, v) for n, v, t in conditions if t is Test.ABOVE]
+    undercut = [(n, v) for n, v, t in conditions if t is Test.BELOW]
+    if exceeded:
+        name, barrier = max(exceeded, key=lambda x: x[1])
+        distance = (close - barrier) / close * 100.0
+    elif undercut:
+        name, barrier = min(undercut, key=lambda x: x[1])
+        distance = (barrier - close) / close * 100.0
+    else:
+        # Every condition is a "still ahead" one, so nothing was cleared. The
+        # nearest pending level is the whole claim the scanner is making.
+        name, barrier, _ = min(conditions, key=lambda c: abs(c[1] - close))
+        return Hit(symbol=view.symbol, scanner_id=scanner.id, close=close,
+                   barrier=barrier, barrier_name=name,
+                   distance_pct=abs(barrier - close) / close * 100.0,
+                   metric_name="room to", bar_label=view.choice.label)
+
+    return Hit(symbol=view.symbol, scanner_id=scanner.id, close=close,
+               barrier=barrier, barrier_name=name,
+               distance_pct=distance, bar_label=view.choice.label)
+
+
+def _structural_hit(scanner: Scanner, view, width, band) -> Hit:
+    """A hit for a scanner with no price-vs-level test.
+
+    There is no barrier to report, so the headline number is the structural
+    measurement itself — the width or the spread — and `metric_name` says
+    which. A squeeze that is ALSO narrow reports the spread, because the
+    cluster is the larger claim and contains the CPR anyway.
+    """
+    if band is not None:
+        spread, lo, hi = band
+        return Hit(symbol=view.symbol, scanner_id=scanner.id, close=view.close,
+                   barrier=hi, barrier_name=f"{_short(scanner.squeeze_cpr)} "
+                                            f"cluster {lo:.2f}-{hi:.2f}",
+                   distance_pct=spread, metric_name="spread",
+                   bar_label=view.choice.label)
+
+    width_pct, top = width
+    return Hit(symbol=view.symbol, scanner_id=scanner.id, close=view.close,
+               barrier=top, barrier_name=f"{_short(scanner.narrow_cpr)} TC",
+               distance_pct=width_pct, metric_name="width",
+               bar_label=view.choice.label)
+
+
+# --------------------------------------------------------------------------- #
+# The hourly board, complete.
+#
+# Eleven scanners, not twelve: narrow CPR and squeeze are direction-free and
+# appear ONCE each rather than mirrored per side. The requested list has "tight
+# picture" under both bullish and bearish; mirroring it would report the same
+# names twice and make the counts lie. `swing.py` already says so and computes
+# the squeeze once.
+#
+# Daily and weekly follow the same shape; Dow breakout and breakdown need
+# structure levels and come after.
+# --------------------------------------------------------------------------- #
+
+ALL_CPRS = (DAILY, WEEKLY, MONTHLY)
+STACK = (20, 50, 200)
+
+# Groups, so the UI sections match the list these came from.
+G_FULL = "Full stack"
+G_BAND = "Band"
+G_UNDER = "Short of the monthly"
+G_COIL = "Coiled"
+G_DOW = "Dow reversal"
+
+SCANNERS: tuple[Scanner, ...] = (
+    # --- 1. the full stack, both sides, closed and about to close --------- #
+    Scanner(
+        id="h_bull_full",
+        timeframe=HOURLY, side=Side.LONG, group=G_FULL,
+        label="Closed above daily, weekly and monthly CPR and above 20/50/200 SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK),
+
+    Scanner(
+        id="h_bear_full",
+        timeframe=HOURLY, side=Side.SHORT, group=G_FULL,
+        label="Closed below daily, weekly and monthly CPR and below 20/50/200 SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK),
+
+    Scanner(
+        id="h_bull_full_atc",
+        timeframe=HOURLY, side=Side.LONG, group=G_FULL,
+        label="About to close above daily, weekly and monthly CPR and "
+              "above 20/50/200 SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK,
+        mode=Mode.ABOUT_TO_CLOSE),
+
+    Scanner(
+        id="h_bear_full_atc",
+        timeframe=HOURLY, side=Side.SHORT, group=G_FULL,
+        label="About to close below daily, weekly and monthly CPR and "
+              "below 20/50/200 SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK,
+        mode=Mode.ABOUT_TO_CLOSE),
+
+    # --- 2. the band: fast averages cleared, the slow one not ------------- #
+    # Deliberately no CPR condition - the requested line asks only about the
+    # averages. CPR's own `below_200` filter additionally requires the weekly
+    # CPR, which makes it a strict subset of this one; the parity test asserts
+    # exactly that containment.
+    Scanner(
+        id="h_bull_below200",
+        timeframe=HOURLY, side=Side.LONG, group=G_BAND,
+        label="Closed above 20 and 50 SMA but still below the 200",
+        above_smas=(20, 50), below_smas=(200,)),
+
+    Scanner(
+        id="h_bear_above200",
+        timeframe=HOURLY, side=Side.SHORT, group=G_BAND,
+        label="Closed below 20 and 50 SMA but still above the 200",
+        below_smas=(20, 50), above_smas=(200,)),
+
+    # --- 3. past the weekly, short of the monthly ------------------------- #
+    # The room-to-run case: everything weekly is cleared but the monthly CPR is
+    # still ahead, so the move has a defined level left to travel to. The
+    # backtest found the monthly CPR works as a TARGET (gated mth_r2 went from
+    # -0.002 to +0.353 once price was actually below it) while gating entries
+    # on it bought nothing - which is precisely what this scanner expresses.
+    Scanner(
+        id="h_bull_undermonth",
+        timeframe=HOURLY, side=Side.LONG, group=G_UNDER,
+        label="Closed above daily and weekly CPR and 20/50/200 SMA, but still "
+              "below the monthly CPR",
+        above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+        above_smas=STACK),
+
+    Scanner(
+        id="h_bear_overmonth",
+        timeframe=HOURLY, side=Side.SHORT, group=G_UNDER,
+        label="Closed below daily and weekly CPR and 20/50/200 SMA, but still "
+              "above the monthly CPR",
+        below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+        below_smas=STACK),
+
+    # --- 4. coiled: direction-free, listed once --------------------------- #
+    Scanner(
+        id="h_narrow_weekly_cpr",
+        timeframe=HOURLY, side=Side.NEUTRAL, group=G_COIL,
+        label="Narrow weekly CPR - last week closed near the middle of its range",
+        narrow_cpr=WEEKLY, max_width_pct=0.15),
+
+    Scanner(
+        id="h_squeeze",
+        timeframe=HOURLY, side=Side.NEUTRAL, group=G_COIL,
+        label="Tight picture - weekly CPR and 20/50/200 SMA converged, "
+              "price inside them",
+        squeeze_cpr=WEEKLY, squeeze_smas=STACK, max_cluster_pct=4.0),
+)
+
+
+# --------------------------------------------------------------------------- #
+# The daily board.
+#
+# The same shapes on daily bars, which is a bigger change than it looks. The
+# three SMA numbers mean very different things per timeframe:
+#
+#     200 hourly bars  ~ 28 sessions
+#     200 daily bars   ~ 1 trading year
+#
+# They are different filters wearing the same name, and quoting one while the
+# reader looks at the other is how a name reaches a list with its close below
+# the average the reader can see. `levels.build` already computes averages on
+# the timeframe's OWN bars, so nothing here needed generalising — but the
+# interpretation does, which is why the labels say "daily".
+#
+# Checked before building: only 2 of 218 F&O symbols have fewer than 200 daily
+# bars, and both were the `&` naming bug rather than thin history. So the daily
+# 200 SMA is answerable for the whole universe.
+#
+# Narrow CPR appears ONCE per interval across the whole app, not once per board.
+# A CPR's width is a property of the period that produced it and has nothing to
+# do with which bars you are comparing against it, so `h_narrow_weekly_cpr` and
+# a daily twin would return byte-identical lists. The requested list pairs them
+# the same way: narrow WEEKLY on the hourly board, narrow MONTHLY on the daily.
+# --------------------------------------------------------------------------- #
+
+DAILY_SCANNERS: tuple[Scanner, ...] = (
+    Scanner(
+        id="d_bull_full",
+        timeframe=DAILY, side=Side.LONG, group=G_FULL,
+        label="Daily close above daily, weekly and monthly CPR and above "
+              "20/50/200 daily SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK),
+
+    Scanner(
+        id="d_bear_full",
+        timeframe=DAILY, side=Side.SHORT, group=G_FULL,
+        label="Daily close below daily, weekly and monthly CPR and below "
+              "20/50/200 daily SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK),
+
+    Scanner(
+        id="d_bull_full_atc",
+        timeframe=DAILY, side=Side.LONG, group=G_FULL,
+        label="Today's candle about to close above daily, weekly and monthly "
+              "CPR and above 20/50/200 daily SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
+
+    Scanner(
+        id="d_bear_full_atc",
+        timeframe=DAILY, side=Side.SHORT, group=G_FULL,
+        label="Today's candle about to close below daily, weekly and monthly "
+              "CPR and below 20/50/200 daily SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
+
+    Scanner(
+        id="d_bull_below200",
+        timeframe=DAILY, side=Side.LONG, group=G_BAND,
+        label="Daily close above the 20 and 50 daily SMA but still below the 200",
+        above_smas=(20, 50), below_smas=(200,)),
+
+    Scanner(
+        id="d_bear_above200",
+        timeframe=DAILY, side=Side.SHORT, group=G_BAND,
+        label="Daily close below the 20 and 50 daily SMA but still above the 200",
+        below_smas=(20, 50), above_smas=(200,)),
+
+    Scanner(
+        id="d_bull_undermonth",
+        timeframe=DAILY, side=Side.LONG, group=G_UNDER,
+        label="Daily close above daily and weekly CPR and 20/50/200 daily SMA, "
+              "but still short of the monthly CPR",
+        above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+        above_smas=STACK),
+
+    Scanner(
+        id="d_bear_overmonth",
+        timeframe=DAILY, side=Side.SHORT, group=G_UNDER,
+        label="Daily close below daily and weekly CPR and 20/50/200 daily SMA, "
+              "but still short of the monthly CPR",
+        below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+        below_smas=STACK),
+
+    Scanner(
+        id="d_narrow_monthly_cpr",
+        timeframe=DAILY, side=Side.NEUTRAL, group=G_COIL,
+        label="Narrow monthly CPR - last month closed near the middle of its "
+              "range",
+        narrow_cpr=MONTHLY, max_width_pct=0.15),
+
+    Scanner(
+        id="d_squeeze",
+        timeframe=DAILY, side=Side.NEUTRAL, group=G_COIL,
+        label="Tight picture on the daily - monthly CPR and 20/50/200 daily "
+              "SMA converged, price inside them",
+        # Monthly rather than weekly, matching the narrow-CPR pairing: the level
+        # worth measuring against is the one a timeframe above. On the hourly
+        # board that is the weekly CPR, which also keeps it identical to
+        # swing.py so the parity test means something.
+        squeeze_cpr=MONTHLY, squeeze_smas=STACK, max_cluster_pct=4.0),
+)
+
+# --- the weekly board -------------------------------------------------------- #
+#
+# Two differences from the boards above, both from the request rather than from
+# convenience:
+#
+# 1. The band is split into TWO rungs per side instead of one. Hourly and daily
+#    ask for "above the 20 and 50, below the 200" — a single list. Weekly asks
+#    for "above 20, below 50" and, separately, "above 50, below 200". On a
+#    weekly chart a stock takes months to cross an average, so the two rungs are
+#    different stages of the same recovery and collapsing them would lose the
+#    distinction. This is the reason `above_smas`/`below_smas` are separate sets
+#    rather than one ordered tuple: a single `smas=(20,50,200)` cannot say which
+#    side of each the price must sit on, and the weekly rows would have been
+#    unrepresentable.
+#
+# 2. No narrow-CPR scanner. Narrow is a property of a CPR, not of the board
+#    reading it, and both CPRs worth pairing here are already taken: narrow
+#    weekly sits on the hourly board and narrow monthly on the daily. A third
+#    copy would be the same list under a different heading.
+#
+# The squeeze IS here, and is not a duplicate: `d_squeeze` measures the monthly
+# CPR against DAILY averages, `w_squeeze` against weekly ones. A 200-week
+# average is about four years of trend and a 200-day average about ten months,
+# so the two select different stocks from the same level.
+G_BAND_SLOW = "Band - above the 50"
+
+WEEKLY_SCANNERS: tuple[Scanner, ...] = (
+    Scanner(
+        id="w_bull_full",
+        timeframe=WEEKLY, side=Side.LONG, group=G_FULL,
+        label="Weekly close above daily, weekly and monthly CPR and above "
+              "20/50/200 weekly SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK),
+
+    Scanner(
+        id="w_bear_full",
+        timeframe=WEEKLY, side=Side.SHORT, group=G_FULL,
+        label="Weekly close below daily, weekly and monthly CPR and below "
+              "20/50/200 weekly SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK),
+
+    Scanner(
+        id="w_bull_full_atc",
+        timeframe=WEEKLY, side=Side.LONG, group=G_FULL,
+        label="This week's candle about to close above daily, weekly and "
+              "monthly CPR and above 20/50/200 weekly SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
+
+    Scanner(
+        id="w_bear_full_atc",
+        timeframe=WEEKLY, side=Side.SHORT, group=G_FULL,
+        label="This week's candle about to close below daily, weekly and "
+              "monthly CPR and below 20/50/200 weekly SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
+
+    # Rung one: reclaimed the fast average, the medium one still overhead.
+    Scanner(
+        id="w_bull_below50",
+        timeframe=WEEKLY, side=Side.LONG, group=G_BAND,
+        label="Weekly close above the 20 weekly SMA but still below the 50",
+        above_smas=(20,), below_smas=(50,)),
+
+    Scanner(
+        id="w_bear_above50",
+        timeframe=WEEKLY, side=Side.SHORT, group=G_BAND,
+        label="Weekly close below the 20 weekly SMA but still above the 50",
+        below_smas=(20,), above_smas=(50,)),
+
+    # Rung two: past the medium average, the slow one still overhead.
+    Scanner(
+        id="w_bull_below200",
+        timeframe=WEEKLY, side=Side.LONG, group=G_BAND_SLOW,
+        label="Weekly close above the 50 weekly SMA but still below the 200",
+        above_smas=(50,), below_smas=(200,)),
+
+    Scanner(
+        id="w_bear_above200",
+        timeframe=WEEKLY, side=Side.SHORT, group=G_BAND_SLOW,
+        label="Weekly close below the 50 weekly SMA but still above the 200",
+        below_smas=(50,), above_smas=(200,)),
+
+    Scanner(
+        id="w_bull_undermonth",
+        timeframe=WEEKLY, side=Side.LONG, group=G_UNDER,
+        label="Weekly close above daily and weekly CPR and 20/50/200 weekly "
+              "SMA, but still short of the monthly CPR",
+        above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+        above_smas=STACK),
+
+    Scanner(
+        id="w_bear_overmonth",
+        timeframe=WEEKLY, side=Side.SHORT, group=G_UNDER,
+        label="Weekly close below daily and weekly CPR and 20/50/200 weekly "
+              "SMA, but still short of the monthly CPR",
+        below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+        below_smas=STACK),
+
+    Scanner(
+        id="w_squeeze",
+        timeframe=WEEKLY, side=Side.NEUTRAL, group=G_COIL,
+        label="Tight picture on the weekly - monthly CPR and 20/50/200 weekly "
+              "SMA converged, price inside them",
+        squeeze_cpr=MONTHLY, squeeze_smas=STACK, max_cluster_pct=4.0),
+)
+
+# --- Dow reversals ----------------------------------------------------------- #
+#
+# The one condition in the requested list that is neither a CPR nor an average.
+# The level is the most recent CONFIRMED swing pivot while the daily structure
+# holds — a swing high under a downtrend, a swing low under an uptrend — and
+# `dowbreak.structure` has already shifted it one session, so a pivot confirmed
+# at Wednesday's close is tradeable from Thursday and not before.
+#
+# On the HOURLY board that shift is the whole design: the structure is daily and
+# the entry is hourly, which is what DowBreakout was built for. The DAILY board
+# asks the same question of the daily close.
+#
+# No weekly board entry. The armed level comes from daily pivots, so a weekly
+# scanner would compare a weekly close against a daily structure and report the
+# same handful of names several days running under a heading that implies weekly
+# structure. Weekly pivots would be a different indicator, not a third board.
+#
+# Only the long side is backtested, and only as a full strategy with stops and
+# sizing (`DowBreakout/README.md`: +0.514 R in the first half of the data, +0.008
+# in the second). The short side is a structural mirror with no measurement
+# behind it at all. These are watchlists, not signals.
+DOW_SCANNERS: tuple[Scanner, ...] = (
+    Scanner(
+        id="h_bull_dowbreak",
+        timeframe=HOURLY, side=Side.LONG, group=G_DOW,
+        label="Dow breakout - hourly close takes out the swing high of a daily "
+              "downtrend",
+        dow=True),
+
+    Scanner(
+        id="h_bear_dowbreak",
+        timeframe=HOURLY, side=Side.SHORT, group=G_DOW,
+        label="Dow breakdown - hourly close takes out the swing low of a daily "
+              "uptrend",
+        dow=True),
+
+    Scanner(
+        id="d_bull_dowbreak",
+        timeframe=DAILY, side=Side.LONG, group=G_DOW,
+        label="Dow breakout - daily close takes out the swing high of a daily "
+              "downtrend",
+        dow=True),
+
+    Scanner(
+        id="d_bear_dowbreak",
+        timeframe=DAILY, side=Side.SHORT, group=G_DOW,
+        label="Dow breakdown - daily close takes out the swing low of a daily "
+              "uptrend",
+        dow=True),
+)
+
+SCANNERS = SCANNERS + DAILY_SCANNERS + WEEKLY_SCANNERS + DOW_SCANNERS
+
+BY_ID = {s.id: s for s in SCANNERS}
+
+
+def for_timeframe(timeframe: str) -> tuple[Scanner, ...]:
+    return tuple(s for s in SCANNERS if s.timeframe == timeframe)
+
+
+def sma_periods_for(timeframe: str) -> tuple[int, ...]:
+    """Every SMA any scanner on this timeframe needs, so bars are walked once."""
+    periods: set[int] = set()
+    for s in for_timeframe(timeframe):
+        periods.update(s.sma_periods)
+    return tuple(sorted(periods))

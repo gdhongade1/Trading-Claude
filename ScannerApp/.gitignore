@@ -1,0 +1,17 @@
+# Intraday bars this app fetches. Reproducible in one tick, and they are
+# snapshots of forming candles - nothing here is worth carrying between
+# machines.
+backend/data/live/
+
+# Scan history. Local to each machine; a second laptop builds its own.
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+.DS_Store
+tsconfig.tsbuildinfo

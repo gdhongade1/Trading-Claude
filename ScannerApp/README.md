@@ -1,0 +1,624 @@
+# ScannerApp
+
+Scheduled scanners over the existing Python research code, with a web UI.
+
+The scanners themselves are not new. `CPR/cprscan`, `LLReclaim/llreclaim` and
+`DowBreakout/dowbreak` already compute every condition in the requested list and
+are covered by ~2,030 lines of tests. This app runs them **on a schedule**,
+keeps **history**, and presents the result as a board.
+
+```
+ScannerApp/
+  backend/
+    app/
+      session.py    which bar a scanner is handed (arithmetic from llreclaim.bars)
+      live.py       intraday fetch, quarantined from the shared cache
+      levels.py     one symbol's CPRs and SMAs at one instant
+      registry.py   the scanners, declared as data
+      runner.py     one tick: fetch, read bars once, run every scanner
+      store.py      SQLite: scan_run + scan_hit
+      service.py    tick orchestration and the only writer
+      api.py        REST
+      settle.py     post-close refresh of the shared cache
+      schedule.py   APScheduler, IST, market days only
+      main.py       FastAPI assembly
+    tests/          229 fast + 11 parity
+  frontend/         Vite + React + TypeScript
+```
+
+## Why Python and not Spring Boot
+
+The request started as Spring Boot. Three things redirected it:
+
+1. **The scanners exist.** The requested list needs 2,597 lines of existing,
+   tested Python, not a reimplementation.
+2. **yfinance is Python-only.** There is no maintained Java equivalent, and the
+   fetcher handles chunked windows, split-adjustment, batching and rate limits.
+3. **One language, not a split.** With the scanners and the data layer both in
+   Python, one language means Python.
+
+The payoff is that the API **imports** the scanner packages rather than shelling
+out. A full F&O swing scan is 26 seconds, almost all of it reading parquet; 30
+scanners re-running a CLI would take 13 minutes and would not fit between 10:10
+and the 10:15 close. Importing lets `runner.py` read the bars **once** per tick
+— measured at 4 reads per symbol for the hourly board, no matter how many
+scanners ask.
+
+## The constraint the design is built around
+
+**yfinance returns the forming candle as the last row.** Verified live on
+18 Dec at 12:45 IST: the 60m bar stamped 12:15 carried 374,608 volume against
+1,148,154 for the completed 11:15 bar. Probed again at 13:13 the same bar read
+894,595 — a candle accumulating in real time, shaped exactly like a finished one.
+
+The schedule fires *before* each candle closes, which is right for "about to
+close" scanners and a trap for everything else:
+
+- `llreclaim/sources/cache.py:220` merges with "never evicts, new wins on
+  overlap" and **no completeness guard**. An intraday fetch through it writes a
+  half-formed candle into `LLReclaim/data/`, read by every scanner and every
+  backtest in three projects.
+- `period_is_over()` cannot help: it returns `True` for DAILY unconditionally,
+  because it is date-aware, not clock-aware.
+- Nothing downstream raises. A scanner handed a forming bar computes a correct
+  answer about a candle that does not exist yet. That is how 213 of 215 weekly
+  F&O bars came to be wrong and produced four watchlists sharing one name in
+  twelve with the truth.
+
+Two pieces answer it:
+
+**`session.py`** — the one genuinely new primitive. `bar_is_complete(ts,
+interval, now)` answers what `period_is_over` cannot: the 60m bar stamped 12:15
+is forming at 12:45 and finished at 13:16. Every bar reaching a scanner comes
+through it, and a scanner states which it wants:
+
+```
+Mode.CLOSED          -> last_complete_bar()   the newest finished candle
+Mode.ABOUT_TO_CLOSE  -> forming_bar()         the one still being built
+```
+
+It never substitutes one for the other. An `ABOUT_TO_CLOSE` scanner run after
+the close reports nothing, rather than silently becoming a copy of its twin.
+
+**`live.py`** — intraday bars go to `backend/data/live/<interval>/`, never into
+`LLReclaim/data/`. `runner.py` reads settled history from the shared cache and
+overlays today at read time, in memory. The quarantine is asserted by test and
+was verified live: 507 parquet files fingerprinted by `(name, mtime, size)`,
+byte-for-byte identical after a successful fetch.
+
+**`llreclaim/bars.py`** — the completeness arithmetic itself lives there, not
+here. The cache writer must refuse to *write* a forming bar and the scanners must
+refuse to *read* one; two copies of that rule would drift, and the drift would be
+invisible because both sides would go on returning confident answers. So
+`bar_end`, `bar_is_complete` and `drop_forming` are defined in the lowest layer
+and `session.py` wraps them, adding only the policy difference described below.
+
+> **One honest correction to an earlier claim.** This app does write to the
+> shared cache in exactly one place: the post-close settle (`settle.py`), and
+> only by invoking LLReclaim's own fetcher. The invariant is not "never writes"
+> but **never writes a forming bar** — which is now enforced at the merge
+> boundary for every caller in every project, not just this one.
+
+## The schedule
+
+IST, market days only. Configured in `backend/config/settings.yaml`.
+
+| timeframe | fires | closed scanners read | forming scanners read |
+|---|---|---|---|
+| hourly | 10:10, 11:10, 12:10, 13:10, 14:10, 15:05 | the previous hour | the current hour |
+| daily | 15:00 | yesterday | today |
+| weekly | Friday 12:00 | last week | this week |
+
+A tick on a holiday finds no bar for the current period and is recorded as
+`no_new_data`. It does **not** scan the last session and present it as today's.
+
+### A gap behind today is warned about, not hidden
+
+Found on the real cache on 18 Dec: `1d/` was current through the 17th while
+`60m/` had stopped on the **15th**. Every hourly average therefore jumped two
+sessions — the arithmetic stayed correct and the window silently was not the one
+a chart would show. Worse, the run reported `ok`, because the live overlay
+supplied a bar for today and hid the hole behind it.
+
+`runner.settled_gap` now reads the cache **directly**, bypassing the overlay, and
+a board built over a gap carries a warning through the API into the UI banner:
+
+```
+⚠ settled 60m history ends 2026-12-15, 2 trading day(s) behind
+  - averages span a gap. Run the EOD fetch.
+```
+
+It is a warning rather than a refusal: the board is still the best available
+answer, it just must not be read as though the history were complete.
+
+#### The same check was wrong for weekly and monthly
+
+Building the weekly board turned up a bug in the gap check itself. It measured
+staleness by counting **weekdays** from the newest bar's stamp, and derived bars
+are stamped at the **start** of their period. So on 18 Dec it reported:
+
+```
+1wk  newest 2026-12-14  ->  3 trading day(s) behind     # a current bar
+1mo  newest 2026-12-01  -> 12 trading day(s) behind     # also current
+```
+
+Both perfectly up to date. Left alone, every weekly tick would have carried a
+false "averages span a gap" banner on any day but Monday.
+
+This is the same error already fixed in `session.covers()` — which compares ISO
+week and year-month rather than dates for exactly this reason — and not fixed in
+`settled_gap` alongside it. The existing weekly test only asserted the status
+was not `no_new_data`, never that the run was warning-free, which is why it
+passed through.
+
+The fix is not to count periods instead of weekdays. Weekly and monthly bars do
+not come from the provider at all — they are resampled from the daily series, so
+the only thing that can make a weekly bar stale is a stale **daily** bar.
+`GAP_BASIS` redirects the question to the series that actually answers it, and
+the warning names it: *"settled 1d (which 1wk derives from) history ends …"*. A
+test asserts a genuinely stale daily series still surfaces on the weekly board,
+so the redirection cannot silence the warning it exists to raise.
+
+#### Why 60m fell behind, and who owns it now
+
+It had no scheduled owner. `daily.sh` fetched `1d` and `1wk`; `60m` was
+refreshed only as a *side effect* of running `cpr.py swing`, which calls CPR's
+`maybe_refresh`. On days nobody ran a swing scan, it simply stopped.
+
+Now it has two owners, deliberately overlapping:
+
+| who | when | covers |
+|---|---|---|
+| `settle.py`, in this app | 16:15 on trading days | days the app is running |
+| `LLReclaim/scripts/daily.sh` | your cron, after the close | days it is not |
+
+Settling is idempotent — `merge` never evicts and new wins on overlap — so both
+running is harmless, and either alone is sufficient.
+
+## The forming-bar guard in the shared cache
+
+Closing the gap exposed a second, larger problem. `maybe_refresh` has **no
+time-of-day check**, and there was **no completeness guard anywhere** in the
+fetch → merge path. So running `cpr.py swing` during market hours with a stale
+cache would fetch intraday and write the forming candle into
+`LLReclaim/data/bars/`, read by every scanner and backtest in four projects.
+Nothing raised. You had been safe only by always running these after the close.
+
+`cache.merge` now refuses bars whose period has not closed, for every caller:
+
+```
+RELIANCE 60m: held back 1 forming bar(s) (2026-12-18 14:15) - not yet closed
+60m: 1/1 symbols, +19 new bars      # was +20
+```
+
+Verified live by running the settle at **14:24, mid-session**, on the full F&O
+universe:
+
+- `60m` advanced to 18 Dec and stopped at the **13:15** bar (which ended 14:15)
+- the **14:15 bar was refused**
+- `1d` wrote **nothing** for today, because the day does not close until 15:30
+
+One fetch, one instant, two intervals, two different correct answers.
+
+And the proof it mattered: RELIANCE's 12:15 bar read **894,595** volume when
+probed forming at 13:13 and settled at **945,660** — writing the forming value
+would have stored a volume 5% wrong and a close ₹1.30 out.
+
+Only the **tail** is trimmed. An incomplete bar in the middle of a series is a
+provider fault, not a forming candle, and dropping interior rows would punch a
+hole in history that looks exactly like a missing session. An interval the module
+cannot measure is treated as complete and written: a silent data outage is worse
+than the hazard the guard exists for.
+
+### The one place the two layers disagree, on purpose
+
+`llreclaim.bars.bar_end` returns `None` for an interval it does not model.
+`app.session.bar_end` raises instead. Both are right:
+
+- the **writer** treats it as complete and writes it — refusing would be a
+  silent data outage;
+- a **scanner** asking about an unmodelled interval is a configuration error,
+  and guessing either answer would put a name on a watchlist for a reason nobody
+  can check.
+
+The arithmetic is shared; only the failure policy differs, and
+`test_session.py` asserts the two never diverge on an interval they both model.
+Staleness is judged per period, not by date — weekly bars are stamped with the
+Monday of their week, so a date comparison would call every Tuesday-to-Friday
+weekly scan stale.
+
+Holidays are deliberately not in a list: a holiday is indistinguishable from a
+day the provider served nothing, both deserve the same answer, and a hard-coded
+calendar is wrong the first year nobody updates it.
+
+## Running it
+
+```bash
+cd ScannerApp/backend
+pip install -r requirements.txt
+uvicorn app.main:app --reload            # API on :8000, scheduler starts with it
+
+cd ../frontend
+npm install
+npm run dev                              # UI on :5173, /api proxied to :8000
+```
+
+The scheduler runs inside the API process: one process means one bar cache and
+one lock, which is what stops a manual `POST /api/scans/run` and a scheduled
+tick from fetching the same symbols twice.
+
+### API
+
+```
+GET  /api/scanners                        the registry
+GET  /api/scans/latest?timeframe=hourly   latest board, grouped by scanner
+GET  /api/scans/history?symbol=NMDC       every appearance of one name
+GET  /api/scans/runs?timeframe=hourly     recent ticks
+GET  /api/health                          cache freshness, last run per timeframe
+POST /api/scans/run?timeframe=hourly      fire now (&fetch_live=false to skip the fetch)
+```
+
+`/api/scans/latest` reports `checked` (the newest tick, whatever came of it) and
+`showing` (the run the rows belong to) separately, with `stale` set when they
+differ. The UI says "the newest tick found no data; these rows are from 10:10"
+rather than presenting an older board under the current time.
+
+## Verification
+
+```bash
+cd ScannerApp/backend
+python3 -m pytest -q                 # 229, no network, frozen clock
+python3 -m pytest -m parity -q       # 11, against the real cache (~37s)
+
+cd ../frontend && npm run build      # typecheck + bundle
+
+# touched by this work: the forming-bar guard in bars.py + cache.py
+cd ../../CPR         && python3 -m pytest tests/ backtest/tests/ -q   # 134 (+27 cache names)
+cd ../DowBreakout    && python3 -m pytest tests/ -q                   # 69 (+10 the short mirror)
+cd ../LLReclaim      && python3 -m pytest tests/ -q                   # 531 (+28 forming-bar guard)
+```
+
+### What the tests actually assert
+
+The ones that matter are negative:
+
+- **A `CLOSED` scanner never sees the forming bar** — fed a forming candle whose
+  values *would* qualify, and asserted absent.
+- **A fetch does not touch the shared cache** — `LLReclaim/data/` fingerprinted
+  before and after.
+- **A holiday tick records `no_new_data`** and emits no hits; a weekend tick
+  does not even read.
+- **Bars are read once per tick** no matter how many scanners ask.
+- **Every row names the candle it came from**, in the API and in the UI.
+- **A gap in the settled history is warned about**, measured against the cache
+  directly so the live overlay cannot hide it.
+
+### Parity with the CLI
+
+`-m parity` checks this app against `cpr.py swing`, which has been read against
+charts for months. It is a **containment** check, not equality, because the
+scanners are deliberately not the same:
+
+```
+h_bull_full      above daily AND weekly AND monthly CPR + 20/50/200 SMA
+CLI `full`       above weekly CPR + 20/50/200 SMA          -> app ⊆ CLI
+
+h_bull_below200  above 20/50 SMA, below 200  (no CPR condition)
+CLI `below_200`  above weekly CPR + 20/50, below 200       -> CLI ⊆ app
+```
+
+Measured as of 2026-12-15: app `h_bull_full` 44 names, all inside the CLI's 70;
+CLI `below_200` 6 names, all inside the app's 9. Either containment breaking
+means the two disagree about which bar is current — the failure this design
+exists to prevent.
+
+The comparison must be pinned to a **completed** session. Run intraday, the CLI
+reads the newest bar in the cache whether or not it is from today, so at 14:00 it
+reports yesterday's last hourly bar as today's board while this app reports
+`no_new_data`. Both behave as designed; comparing them then measures nothing.
+
+> When setting `fresh_sessions`, note that **negative** is the off switch — `0`
+> is a real setting meaning "crossed today". The `SwingParams` comment said
+> `0 = off`, which was wrong; corrected in this change.
+
+## A symbol the reader cannot name
+
+Found while checking whether the cache had enough daily history for a 200 SMA:
+only 2 of 218 F&O symbols fell short — and both contained an ampersand.
+
+| | |
+|---|---|
+| LLReclaim writes | `symbol.replace("/", "_").replace("&", "_AMP_")` → `M_AMP_M.parquet` |
+| LLReclaim's listing reverses it | `.replace("_AMP_", "&")` ✓ |
+| CPR's reader tried | `M&M`, `M_M` — **neither matches** |
+
+So `cprscan` could not read any symbol containing `&`, and its comment named
+M&M and GVT&D as the cases it handled. It handled neither. **M&M** — Mahindra &
+Mahindra, a large liquid F&O name — and **GVT&D** read as empty from every
+`cpr.py scan`, every `cpr.py swing` and every board this app produced, while
+138 KB of `GVT_AMP_D.parquet` sat on disk unreachable by the name the universe
+uses. Nothing raised: a symbol with no bars is dropped and the list comes back
+one name shorter.
+
+Fixed in `cprscan/cache.py`, which now also un-mangles `symbols()` — that used
+to hand back `M_AMP_M`, a name matching no universe entry, so a symbol could be
+listed and still unusable. Five `&` names were recovered across the cache
+(ARE&M, GVT&D, J&KBANK, M&M, M&MFIN); the F&O scan went from 210 symbols to 218.
+
+`tests/test_cache_names.py` pins the mangling against the literal filenames the
+writer produces. The mangling is restated rather than imported because CPR
+deliberately has no Python dependency on LLReclaim — `refresh.py` shells out to
+`llr.py` for the same reason — and these tests are the price of that choice.
+
+### And the general version of it
+
+A dropped symbol is invisible by construction. So a run now reports how many it
+could not read at all:
+
+```
+⚠ 6 of 218 symbols had no 60m bars and were not scanned
+```
+
+Those six (HYUNDAI, PREMIERENE, SAGILITY, SWIGGY, UJJIVANSFB, WAAREEENER) are
+recent listings with no hourly history — they have daily bars and scan fine on
+that board. That is a data-coverage fact rather than a bug, which is exactly why
+it is a warning and not a failure. The point is that the *next* one of these is
+visible instead of silent.
+
+## What is built
+
+All three boards are in — **35 scanners**: ten hourly, ten daily, eleven weekly,
+and four Dow reversals split across the hourly and daily boards.
+
+**The hourly board: ten scanners**, plus the two Dow entries below.
+
+| id | side | conditions |
+|---|---|---|
+| `h_bull_full` | long | above daily + weekly + monthly CPR, above 20/50/200 SMA |
+| `h_bear_full` | short | the mirror |
+| `h_bull_full_atc` | long | the same, read off the **forming** candle |
+| `h_bear_full_atc` | short | the mirror |
+| `h_bull_below200` | long | above 20 + 50 SMA, below the 200 |
+| `h_bear_above200` | short | below 20 + 50 SMA, above the 200 |
+| `h_bull_undermonth` | long | above daily + weekly CPR and all SMAs, **short of** the monthly |
+| `h_bear_overmonth` | short | the mirror |
+| `h_narrow_weekly_cpr` | — | weekly CPR width ≤ 0.15% of close |
+| `h_squeeze` | — | weekly CPR edges + 20/50/200 SMA within 4%, price inside |
+
+**And the daily board, the same ten shapes on daily bars**, with `d_` ids and
+narrow MONTHLY CPR in place of weekly.
+
+**And the weekly board: eleven, not ten**, with `w_` ids — the band is split in
+two and there is no narrow-CPR entry.
+
+| id | side | conditions |
+|---|---|---|
+| `w_bull_full` / `w_bear_full` | both | above/below daily + weekly + monthly CPR and 20/50/200 weekly SMA |
+| `w_bull_full_atc` / `w_bear_full_atc` | both | the same, read off the **forming** week |
+| `w_bull_below50` / `w_bear_above50` | both | past the 20 weekly SMA, the 50 still ahead |
+| `w_bull_below200` / `w_bear_above200` | both | past the 50 weekly SMA, the 200 still ahead |
+| `w_bull_undermonth` / `w_bear_overmonth` | both | above/below daily + weekly CPR and all SMAs, **short of** the monthly |
+| `w_squeeze` | — | monthly CPR edges + 20/50/200 weekly SMA within 4%, price inside |
+
+Ten, not twelve. **Narrow CPR and squeeze are direction-free** — a narrow
+range is narrow and a cluster is tight whichever way you mean to trade it — so
+they appear once rather than mirrored per side. The requested list has "tight
+picture" under both bullish and bearish; listing it twice would report the same
+names twice and make the counts lie. `swing.py` already says so and computes the
+squeeze once. A test asserts no structural scanner is ever duplicated.
+
+### The weekly band is two rungs, and that is why the SMA sets are split
+
+Hourly and daily ask one question about the averages — "above the 20 and the 50,
+below the 200". Weekly asks two: **above 20, below 50**, and separately **above
+50, below 200**. On a weekly chart a stock takes months to cross an average, so
+those are two distinct stages of the same recovery rather than one list.
+
+This is the reason `above_smas` and `below_smas` are separate sets rather than
+one ordered `smas=(20, 50, 200)` tuple. A single tuple cannot say which side of
+each average price must sit on, so the weekly rows would have been silently
+unrepresentable — the registry was built this way from the start specifically to
+hold them. A test asserts the two rungs can never both fire for one name, since
+`below 50` and `above 50` contradict and the weekly board is the only place
+where double-counting one symbol is possible.
+
+### The same three numbers mean different things per board
+
+```
+200 hourly bars  ~ 28 sessions
+200 daily bars   ~ 1 trading year
+200 weekly bars  ~ 4 years
+```
+
+They are different filters wearing the same name, and quoting one while the
+reader looks at the other is how a name reaches a list with its close below the
+average the reader can see. `levels.build` already computed averages on the
+timeframe's own bars, so nothing needed generalising — but the *interpretation*
+did, which is why every daily label says "daily SMA".
+
+Checked before building the daily board: only 2 of 218 F&O symbols had fewer
+than 200 daily bars, and both turned out to be the `&` naming bug rather than
+thin history.
+
+**Weekly is the first board where the depth is genuinely unavailable.** 208 of
+218 have the 200 weekly bars; the other ten are recent listings — SWIGGY,
+HYUNDAI, JIOFIN, ATHERENERG and six more — that have 79 to 189 weeks of history
+and no 200-week average at all.
+
+`rolling_sma` returns `None` rather than a short-window average, so those names
+simply never appear on a list needing the 200. That refusal is right: treating a
+missing average as cleared would run the young end of the universe under a
+different rule from the rest. It is also **invisible** — a name absent because
+it was ruled ineligible looks exactly like a name absent because it was tested
+and found wanting, which is the same shape of silence that hid M&M. So the run
+says so:
+
+```
+10 symbols are too young for the full 200-bar average and cannot appear
+on lists needing it: ATHERENERG, ENRIN, HYUNDAI, JIOFIN, MANKIND and 5 more
+```
+
+They stay eligible for the fast rung, which does not ask for the 200. Refusing
+them everywhere would hide live setups along with the unknowable ones.
+
+### The forming weekly bar is derived, not fetched
+
+`BarCache.read` answers `1wk` by resampling the daily series rather than opening
+a `1wk/` folder, because a period series fetched directly disagrees with one
+built from the days inside it. That reasoning does not stop at the settled
+history.
+
+The Friday noon scan fires 3.5 hours before the weekly candle closes, so the
+whole point of it is a weekly bar containing today — and today's daily bar is in
+the quarantined live store, not the settled cache. Asking the provider for a
+forming `1wk` bar would have been the easy route and would have reintroduced
+precisely the second construction the derived cache exists to avoid, differing
+from the settled bars on the one candle every scan turns on.
+
+So `TickReader` resamples derived intervals from **its own** daily series, the
+one with today already overlaid. `NEEDS[WEEKLY]` is therefore `(1d,)` and no
+weekly fetch happens at all. The recursion lands in the memoised daily read, so
+asking for weekly, monthly and daily in one tick still costs **one** pass over
+the parquet — which matters, because reading bars is almost all of a scan's 26
+seconds. Two tests pin it: a decoy `1wk` entry at 999 that no correct reader
+returns, and a live daily bar at 150 that must reach the week's close and high.
+
+### Narrow CPR is listed once per interval, not once per board
+
+A CPR's width is a property of the period that produced it and has nothing to do
+with which bars you compare against it — so an hourly and a daily scanner on the
+same interval would return byte-identical lists under two names. The requested
+list pairs them the same way: narrow **weekly** on the hourly board, narrow
+**monthly** on the daily.
+
+That pairing is also why the **weekly board has no narrow-CPR scanner**. Both
+CPRs worth pairing are already spoken for, and a third entry would be one of the
+existing two lists under a new heading.
+
+The squeeze is different and genuinely belongs on all three: its averages come
+from the timeframe's own bars and price must sit inside the band, so the lists do
+not coincide. The hourly one measures the weekly CPR, keeping it identical to
+`swing.py` so the parity test means something; the daily and weekly ones both
+measure the monthly — the only CPR above weekly — but against averages of ~10
+months and ~4 years respectively, so they select different stocks from the same
+level. A test asserts exactly one squeeze per board.
+
+### Two condition kinds beyond price-vs-level
+
+`narrow_cpr` and `squeeze_cpr` ask about the **levels themselves** rather than
+where price sits relative to them, so they are checked separately and cannot
+produce a barrier. They report the measurement instead — and because
+`distance_pct` then means three different things, `metric_name` travels with it:
+
+```
+clear by  % past the binding level   smallest = just crossed, stop still close
+width     the CPR's range            smallest = tightest coil
+spread    the level cluster's span   smallest = most compressed
+room to   a level still ahead        smallest = nearest target
+```
+
+One ascending sort serves all four, because smallest is most interesting in
+every case — but they are not the same quantity, so the UI takes its column
+header from the data rather than assuming "clear by".
+
+### "Short of" is not "below"
+
+The bug this caught. "Closed **below** the monthly CPR" means below its *bottom*
+edge — below the whole range. "**Short of** the monthly CPR" means it has not
+cleared the *top* edge, so anywhere beneath that counts, including inside the
+range. `swing.py` writes the second as `not side.beyond(close, tc)`, which also
+makes equality count: a close sitting exactly on the monthly TC has not cleared
+it.
+
+Coding the second as the first emptied the list. Measured at 13:15 on 18-Dec:
+**0 long names and 3 short**, against **5 and 7** once corrected. An empty list
+looks exactly like a quiet market, which is why a parity test now asserts both
+sides are never simultaneously empty.
+
+So `Test` has four forms — `ABOVE`, `BELOW` and the two `NOT_` negations that
+allow equality — and only the strict ones can be named the barrier. A level
+price has merely not reached was never cleared, and reporting it as the binding
+barrier would present an unpassed level as passed.
+
+Daily CPR needed no new code, incidentally: `period_key(day, "1d")` already
+returns the day and `period_is_over` already calls a past day finished. It had
+simply never been wired up, because `swing.py` works in weekly and monthly only.
+
+### Dow reversals: the one condition that is neither a CPR nor an average
+
+Four more — `h_bull_dowbreak`, `h_bear_dowbreak` and the daily pair — bringing
+the total to **35**. The level is the most recent *confirmed* swing pivot while
+the daily structure holds: a swing high under a downtrend for the breakout, a
+swing low under an uptrend for the breakdown. It comes from
+`dowbreak.structure`, which was long-only and is now mirrored.
+
+On the **hourly** board the daily-structure/hourly-entry pairing is the whole
+point, and the one-session shift is what makes it honest: `armed_levels` already
+maps each session to the level knowable at the *previous* close, so a 10:15
+scanner trades a level that existed at yesterday's 15:30 and never one that
+needed today to confirm. A test asserts that through the app, by comparing the
+view's level against one computed from a daily series with today's bar removed
+entirely.
+
+There is **no weekly Dow scanner**. The armed level comes from daily pivots, so
+a weekly entry would compare a weekly close against daily structure and report
+the same handful of names for days under a heading implying weekly structure.
+Weekly pivots would be a different indicator, not a third board.
+
+#### The break has to be new
+
+`broken_by(close)` alone lists every name that has ever taken its level and kept
+going. Measured on 17 Dec: **five** F&O names sat through their short triggers —
+AMBUJACEM 9% through, GODFRYPHLP 4% through — and exactly **one**, BSE, had
+crossed on that bar, from 4038.0 to 3953.0 against a 3965.9 trigger. Without the
+freshness rule the list is "stocks in a trend", which is the same inflation
+`structure.py`'s disarm rule exists to stop, in list form.
+
+So the previous bar of the timeframe must still have been on the other side of
+the same level. **No tunable window is needed**, because the schedule reads every
+completed candle exactly once — the 10:15 hourly bar is read by the 11:10 tick
+and by no other — so a break is reported once, on the tick that first sees it,
+and earlier ones stay in the persisted run history instead of padding the board.
+
+#### A Dow list can be empty for two different reasons
+
+Dow levels are keyed by session. An hourly board reading today while the daily
+series stops at yesterday has nothing armed for the session it is scanning, so
+every Dow list comes back empty — indistinguishable from "nothing broke out".
+Hit exactly that running the real hourly board on 18 Dec against a daily cache
+settled through the 17th: both lists read 0 for a reason that had nothing to do
+with the market. It now says so, and the warning disappears once the live
+overlay supplies today's daily bar.
+
+Verified on the live board at 16:49 on 18 Dec: **7 long and 34 short levels
+armed**, 6 short triggers currently broken, none of them crossed between the
+14:15 and 15:15 hourly closes — so an empty board, correctly, and demonstrably
+not a broken one.
+
+#### What it costs
+
+`armed_levels` walks the pivot detector over the full daily history, so each
+side is its own pass over ~3,600 bars per symbol. Computed **once per symbol**
+rather than once per mode — building it inside `levels.build` meant four walks
+where two do. The hourly board takes ~25s against the settled cache and 32s with
+a live fetch, well inside the five minutes between 10:10 and the 10:15 close.
+(Only the tail of the daily series can matter to a recent pivot, so a ~250-bar
+window would cut this considerably; at 25s it is not worth the proof.)
+
+#### These are watchlists, not signals
+
+Only the long side is backtested, and only as a complete strategy with stops and
+sizing — `DowBreakout/README.md`: +0.514 R in the first half of the data, +0.008
+in the second, needing a wide stop. The short side is a structural mirror with no
+measurement behind it at all.
+
+## Out of scope
+
+Order placement, alerting (LLReclaim already has WhatsApp/Twilio), auth,
+multi-user, deployment, and any change to the backtest engines. Also no change to
+`llreclaim/sources/cache.py`: the shared cache keeps containing only settled
+bars, and this app works around that rather than relaxing it.
+
+Credentials come from the environment only — `CALLMEBOT_APIKEY`,
+`TWILIO_AUTH_TOKEN` and the rest — never from `settings.yaml`, which is
+committed.

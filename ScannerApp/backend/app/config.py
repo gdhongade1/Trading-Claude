@@ -1,0 +1,170 @@
+"""settings.yaml, loaded and checked once.
+
+Paths are verified at load, so a wrong `cpr:` entry fails here, naming the key,
+rather than surfacing as a `ModuleNotFoundError` three imports later with
+nothing in the message pointing at the config file.
+
+No credentials live here or in settings.yaml. Alerting in LLReclaim reads
+`CALLMEBOT_APIKEY`, `TWILIO_AUTH_TOKEN` and the rest from the environment, and
+that stays the case — a config file is committed, an environment variable is
+not.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import time
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+from .paths import CONFIG_DIR, PROJECT_ROOT, resolve
+
+SETTINGS = CONFIG_DIR / "settings.yaml"
+DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+
+
+def _time(text: str) -> time:
+    h, m = str(text).split(":")[:2]
+    return time(int(h), int(m))
+
+
+@dataclass(frozen=True, slots=True)
+class Schedule:
+    hourly: tuple[time, ...] = ()
+    daily: tuple[time, ...] = ()
+    weekly: tuple[time, ...] = ()
+    weekly_day: int = 4                      # Friday
+    run_on_startup: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class Settle:
+    """Post-close refresh of the shared cache. See settle.py."""
+
+    at: time | None = None
+    intervals: tuple[str, ...] = ()
+    command: tuple[str, ...] = ()
+    timeout_seconds: float = 1800.0
+    enabled: bool = True
+
+    @property
+    def active(self) -> bool:
+        return bool(self.enabled and self.at and self.intervals
+                    and self.command)
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    cpr: Path
+    llreclaim: Path
+    dowbreak: Path
+    universe: str = "fno"
+    sma_periods: tuple[int, ...] = (20, 50, 200)
+    cluster_pct: float = 3.0
+    max_width_pct: float = 0.15
+    about_to_close_pct: float = 0.5
+    store_path: Path = PROJECT_ROOT / "data" / "scans.db"
+    keep_days: int = 180
+    schedule: Schedule = field(default_factory=Schedule)
+    settle: Settle = field(default_factory=Settle)
+
+    def check(self) -> list[str]:
+        """Problems that would make the app misbehave, as readable lines."""
+        bad = []
+        for name in ("cpr", "llreclaim", "dowbreak"):
+            path = getattr(self, name)
+            if not path.is_dir():
+                bad.append(f"paths.{name}: {path} is not a directory")
+        if not self.sma_periods:
+            bad.append("scan.sma_periods is empty")
+        return bad
+
+
+def load(path: Path | None = None) -> Settings:
+    raw = yaml.safe_load((path or SETTINGS).read_text()) or {}
+    paths = raw.get("paths") or {}
+    scan = raw.get("scan") or {}
+    store = raw.get("store") or {}
+    sched = raw.get("schedule") or {}
+    weekly = sched.get("weekly") or {}
+    stl = raw.get("settle") or {}
+
+    settings = Settings(
+        cpr=resolve(paths.get("cpr", "../../CPR")).resolve(),
+        llreclaim=resolve(paths.get("llreclaim", "../../LLReclaim")).resolve(),
+        dowbreak=resolve(paths.get("dowbreak", "../../DowBreakout")).resolve(),
+        universe=(raw.get("universe") or {}).get("default", "fno"),
+        sma_periods=tuple(scan.get("sma_periods") or (20, 50, 200)),
+        cluster_pct=float(scan.get("cluster_pct", 3.0)),
+        max_width_pct=float(scan.get("max_width_pct", 0.15)),
+        about_to_close_pct=float(scan.get("about_to_close_pct", 0.5)),
+        store_path=resolve(store.get("path", "data/scans.db")),
+        keep_days=int(store.get("keep_days", 180)),
+        schedule=Schedule(
+            hourly=tuple(_time(t) for t in sched.get("hourly") or ()),
+            daily=tuple(_time(t) for t in sched.get("daily") or ()),
+            weekly=tuple(_time(t) for t in weekly.get("times") or ()),
+            weekly_day=DAYS.get(str(weekly.get("day", "fri")).lower()[:3], 4),
+            run_on_startup=bool(sched.get("run_on_startup", True)),
+        ),
+        settle=Settle(
+            at=_time(stl["at"]) if stl.get("at") else None,
+            intervals=tuple(stl.get("intervals") or ()),
+            command=tuple(str(p) for p in (stl.get("command") or ())),
+            timeout_seconds=float(stl.get("timeout_seconds", 1800)),
+            enabled=bool(stl.get("enabled", True)),
+        ),
+    )
+
+    problems = settings.check()
+    if problems:
+        raise ValueError("settings.yaml: " + "; ".join(problems))
+    return settings
+
+
+@lru_cache(maxsize=1)
+def settings() -> Settings:
+    """The loaded settings. `SCANNER_SETTINGS` overrides the file, for tests."""
+    override = os.environ.get("SCANNER_SETTINGS")
+    return load(Path(override) if override else None)
+
+
+# --------------------------------------------------------------------------- #
+# The universe and the cache come from CPR's own config, not from a second copy
+# here. Both projects must agree on which symbols and which bars, and the way to
+# guarantee that is to have one source. CPR's `paths.resolve` anchors to CPR's
+# root, so `../LLReclaim/data/bars` points at the shared cache from any cwd.
+# --------------------------------------------------------------------------- #
+
+@lru_cache(maxsize=1)
+def cpr_config():
+    from . import bootstrap  # noqa: F401  - sys.path first
+    from cprscan.config import load_config
+    return load_config(str(settings().cpr / "config"))
+
+
+@lru_cache(maxsize=1)
+def bar_cache():
+    """Read-only view of the shared, settled bar cache.
+
+    `derive_periods=True` so weekly and monthly come from the daily series
+    through CPR's `derive.py` — the derivation verified against NSE bhavcopy —
+    rather than from the cache's own 1wk/1mo folders, which were written
+    mid-period and are wrong.
+    """
+    from . import bootstrap  # noqa: F401
+    from cprscan.cache import BarCache
+    cfg = cpr_config()
+    cache = BarCache(cfg.get("paths.cache"), derive_periods=True)
+    if not cache.available():
+        raise FileNotFoundError(
+            f"bar cache not found at {cache.root}. Check paths.cache in "
+            f"{settings().cpr}/config/settings.yaml.")
+    return cache
+
+
+def universe(name: str | None = None) -> list[str]:
+    return cpr_config().symbols(name or settings().universe)

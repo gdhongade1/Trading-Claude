@@ -1,0 +1,362 @@
+"""One tick: fetch, read bars once, run every scanner for a timeframe.
+
+### Reading the bars once is the whole reason this app imports rather than shells out
+
+A full F&O swing scan takes 26 seconds, almost all of it reading parquet. Four
+scanners re-running a CLI would take two minutes; thirty would take thirteen and
+would not fit between 10:10 and the 10:15 close. `TickReader` memoises every
+read for the duration of one tick, so the hourly board costs one pass over the
+60m files plus one over the daily (from which weekly and monthly are derived),
+no matter how many scanners ask.
+
+### A tick that learns nothing says so
+
+A market holiday looks exactly like a day the provider served no new bars, and
+both must produce `no_new_data` rather than a board built from the last session
+presented as though it were today. Scanning stale bars and labelling the result
+with the current time is this toolchain's signature failure, and at this
+cadence it would happen every holiday.
+
+So the newest bar is checked against the tick's own date before any scanner
+runs, and a stale tick returns a status instead of hits.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import date, datetime
+
+from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
+from cprscan.derive import DERIVABLE, resample  # noqa: E402  - needs bootstrap
+
+from . import levels, live, registry
+from .registry import Hit, Mode
+from .session import (DAILY, HOURLY, MONTHLY, WEEKLY, covers, is_trading_day,
+                      previous_trading_day, sessions_between)
+
+log = logging.getLogger("runner")
+
+# Which intervals each timeframe needs TODAY'S bars for. Weekly and monthly are
+# resampled from the daily series, so fetching 1d covers them — and fetching
+# `1wk` would be worse than redundant, since the provider's own weekly bar is
+# not built the way every other weekly bar in this app is.
+NEEDS = {
+    HOURLY: (HOURLY, DAILY),
+    DAILY: (DAILY,),
+    WEEKLY: (DAILY,),
+}
+
+OK = "ok"
+NO_NEW_DATA = "no_new_data"
+NOT_TRADING_DAY = "not_trading_day"
+ERROR = "error"
+
+
+class TickReader:
+    """Memoised bar reads for one tick, with today's bars overlaid.
+
+    Duck-types `BarCache.read`, so `levels.build` takes it unchanged.
+
+    ### Weekly and monthly are derived here, not fetched
+
+    `BarCache.read` already answers `1wk` by resampling the daily series rather
+    than opening a `1wk/` folder, because a period series fetched directly
+    disagrees with one built from the days inside it. That reasoning does not
+    stop at the settled history: asking the provider for a forming weekly bar
+    would reintroduce exactly the second construction the cache exists to avoid,
+    and the two would differ on the one bar every scan is about.
+
+    So a derived interval is resampled from THIS reader's daily series — the one
+    with today already overlaid. One construction, and the forming weekly bar is
+    built from the same days as the hundreds of settled ones behind it.
+    """
+
+    def __init__(self, cache, live_intervals: tuple[str, ...] = ()) -> None:
+        self.cache = cache
+        self.live_intervals = live_intervals
+        self._seen: dict[tuple[str, str], list] = {}
+        self.reads = 0
+
+    def read(self, symbol: str, interval: str) -> list:
+        key = (symbol, interval)
+        if key not in self._seen:
+            self._seen[key] = self._load(symbol, interval)
+        return self._seen[key]
+
+    def _load(self, symbol: str, interval: str) -> list:
+        if interval in DERIVABLE:
+            # Recurses once, into DAILY, which is memoised — so the weekly board
+            # costs one pass over the daily files, not one per derived interval.
+            return resample(self.read(symbol, DAILY), interval)
+        self.reads += 1
+        settled = self.cache.read(symbol, interval)
+        if interval in self.live_intervals:
+            settled = live.overlay(settled, live.read(symbol, interval))
+        return settled
+
+
+@dataclass
+class ScanRun:
+    timeframe: str
+    fired_at: datetime
+    status: str = OK
+    scanned: int = 0
+    note: str = ""
+    bar_labels: dict[str, str] = field(default_factory=dict)
+    hits: list[Hit] = field(default_factory=list)
+    # Things wrong with the INPUT that do not stop the scan. A board computed
+    # over a hole in the settled history is still the best available answer,
+    # but it must not be presented as though the history were complete.
+    warnings: list[str] = field(default_factory=list)
+    # Symbols scanned but too young for every average this board asks for.
+    # They were tested, and no scanner needing the missing average can fire for
+    # them — a correct refusal that is indistinguishable, in the output, from
+    # the market simply not offering a setup.
+    thin: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.status == OK
+
+    def by_scanner(self) -> dict[str, list[Hit]]:
+        out: dict[str, list[Hit]] = {s.id: [] for s in
+                                     registry.for_timeframe(self.timeframe)}
+        for hit in self.hits:
+            out.setdefault(hit.scanner_id, []).append(hit)
+        # Closest to its barrier first: a name needing 0.2% is a different
+        # proposition from one needing 8%, and the near ones are the actionable
+        # end of the list.
+        for hits in out.values():
+            hits.sort(key=lambda h: h.distance_pct)
+        return out
+
+
+def newest_session(reader: TickReader, symbols: list[str], interval: str,
+                   probe: int = 12):
+    """Newest session across a sample of symbols, or None.
+
+    Sampled rather than exhaustive: with 218 symbols a dozen is plenty to tell
+    "the data is current" from "nothing arrived", and it keeps the staleness
+    check cheap enough to run before every tick.
+    """
+    newest = None
+    for symbol in symbols[:probe]:
+        bars = reader.read(symbol, interval)
+        if bars and (newest is None or bars[-1].session > newest):
+            newest = bars[-1].session
+    return newest
+
+
+# Which series actually determines whether an interval's history is current.
+# Weekly and monthly bars are DERIVED from the daily series by CPR's derive.py,
+# so asking how fresh they are only ever reports on the daily one — and asking
+# it the wrong way gives a false alarm, because a derived bar is stamped at the
+# START of its period. A monthly bar stamped 1 Dec is twelve weekdays "behind"
+# on the 18th while being perfectly current, and a weekly bar stamped Monday is
+# behind every day but Monday. Measuring the source series answers the question
+# that was actually being asked.
+GAP_BASIS = {WEEKLY: DAILY, MONTHLY: DAILY}
+
+
+def settled_gap(cache, symbols: list[str], interval: str, today: date,
+                probe: int = 12) -> tuple[str, date | None, int]:
+    """(series measured, its newest settled session, trading days behind).
+
+    Read from the cache DIRECTLY, not through the overlaying reader: today's
+    live bars would otherwise hide a hole in the settled history behind them.
+
+    This is a real failure found in the live cache on 18 Dec — `1d/` was current
+    through the 17th while `60m/` stopped on the 15th, so every hourly average
+    jumped two sessions. The arithmetic stayed correct and the window silently
+    was not the one a chart would show. Nothing raised, and the run reported
+    `ok`, because the overlay supplied a bar for today.
+    """
+    basis = GAP_BASIS.get(interval, interval)
+    newest = None
+    for symbol in symbols[:probe]:
+        bars = cache.read(symbol, basis)
+        if bars and (newest is None or bars[-1].session > newest):
+            newest = bars[-1].session
+    if newest is None:
+        return basis, None, 0
+    return basis, newest, sessions_between(newest, previous_trading_day(today))
+
+
+def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
+                 modes: set, timeframe: str, now: datetime,
+                 periods: tuple[int, ...],
+                 dow_sides: tuple[str, ...] = ()) -> None:
+    """Build one view per mode and test every scanner against its own mode.
+
+    Two scanners differing only in mode (`h_bull_full` and `h_bull_full_atc`)
+    must each get their own bar, never a shared one — that substitution is
+    exactly what `session.choose` refuses to make.
+    """
+    # Once per symbol, not once per mode: the Dow structure is keyed by session
+    # and does not depend on which bar is being read.
+    dow = levels.dow_structure(reader, symbol, dow_sides)
+    views: dict[Mode, levels.SymbolView | None] = {
+        mode: levels.build(symbol, reader, timeframe, now,
+                           sma_periods=periods, forming=mode.forming, dow=dow)
+        for mode in modes
+    }
+    built = [v for v in views.values() if v is not None]
+    if not built:
+        return
+    out.scanned += 1
+
+    # Any mode's view will do: the modes differ by one bar, and no symbol is one
+    # bar away from having four years of weekly history.
+    if set(periods) - set(built[0].smas):
+        out.thin.append(symbol)
+
+    for scanner in scanners:
+        view = views.get(scanner.mode)
+        if view is not None:
+            hit = registry.evaluate(scanner, view)
+            if hit is not None:
+                out.hits.append(hit)
+
+    for mode, view in views.items():
+        if view is not None and mode.value not in out.bar_labels:
+            out.bar_labels[mode.value] = view.choice.label
+
+
+def _fetch_today(out: ScanRun, symbols: list[str],
+                 intervals: tuple[str, ...]) -> None:
+    """Pull today's bars into the live store. A failure is noted, never raised.
+
+    The settled cache is still there, so a failed fetch degrades the tick to
+    "yesterday's close" rather than breaking it — and `covers()` downstream is
+    what notices that and refuses to call the result today's board.
+    """
+    for interval in intervals:
+        rep = live.fetch(symbols, interval)
+        if not rep.ok:
+            log.warning("live %s: %s", interval,
+                        rep.error or "nothing returned")
+        out.note = (out.note + f" {interval}:{rep.got}/{rep.asked}").strip()
+
+
+def run(timeframe: str, cache, symbols: list[str], now: datetime, *,
+        fetch_live: bool = True, sma_periods: tuple[int, ...] | None = None
+        ) -> ScanRun:
+    """Fire every scanner for `timeframe`. Never raises."""
+    out = ScanRun(timeframe=timeframe, fired_at=now)
+    scanners = registry.for_timeframe(timeframe)
+    if not scanners:
+        out.status = ERROR
+        out.note = f"no scanners registered for {timeframe}"
+        return out
+
+    if not is_trading_day(now.date()):
+        out.status = NOT_TRADING_DAY
+        out.note = f"{now:%A} is not a trading day"
+        return out
+
+    # Only fetch what some scanner on this timeframe actually reads.
+    wanted = NEEDS.get(timeframe, (timeframe,))
+    if fetch_live:
+        _fetch_today(out, symbols, wanted)
+
+    reader = TickReader(cache, live_intervals=wanted if fetch_live else ())
+
+    newest = newest_session(reader, symbols, timeframe)
+    if newest is None:
+        out.status = ERROR
+        out.note = f"no {timeframe} bars for any of {len(symbols)} symbols"
+        return out
+    if not covers(newest, timeframe, now.date()):
+        # Nothing for the current period. A holiday, or the provider is behind.
+        # Either way the honest answer is "no data", not the last session's
+        # board with this tick's timestamp on it.
+        out.status = NO_NEW_DATA
+        out.note = f"newest {timeframe} bar is {newest}, not {now.date()}"
+        return out
+
+    # The settled history behind today. A gap here does not stop the scan, but
+    # every average computed over it spans the wrong window.
+    basis, settled, behind = settled_gap(cache, symbols, timeframe, now.date())
+    if behind > 0:
+        of = basis if basis == timeframe else f"{basis} (which {timeframe} derives from)"
+        out.warnings.append(
+            f"settled {of} history ends {settled}, {behind} trading "
+            f"day(s) behind - averages span a gap. Run the EOD fetch.")
+
+    periods = sma_periods or registry.sma_periods_for(timeframe)
+    modes = {s.mode for s in scanners}
+    # Only pay for the Dow pivot pass if some scanner on this board asks, and
+    # only for the sides that do: each side is its own walk over the daily bars.
+    dow_sides = tuple(sorted({s.side.dow for s in scanners if s.is_dow}))
+
+    # Dow levels are keyed by SESSION and come from the daily series, so an
+    # hourly board reading today while the daily series stops at yesterday has
+    # no level armed for the session it is scanning — and every Dow list comes
+    # back empty. Empty looks exactly like "nothing broke out", so it is said.
+    if dow_sides:
+        daily_newest = newest_session(reader, symbols, DAILY)
+        if daily_newest is None or daily_newest < newest:
+            out.warnings.append(
+                f"Dow lists are empty by construction: the daily series ends "
+                f"{daily_newest}, before the {newest} session being scanned, "
+                f"so nothing is armed for it. Run the EOD fetch.")
+
+    for symbol in symbols:
+        _scan_symbol(out, symbol, reader, scanners, modes, timeframe, now,
+                     periods, dow_sides)
+
+    _warn_about_the_universe(out, len(symbols), periods)
+
+    log.info("%s tick: %d scanned, %d hits, %d cache reads",
+             timeframe, out.scanned, len(out.hits), reader.reads)
+    return out
+
+
+def _warn_about_the_universe(out: ScanRun, asked: int,
+                             periods: tuple[int, ...]) -> None:
+    """Symbols that could not take part, and why.
+
+    Both of these are silent by nature: a symbol that produces no hit looks the
+    same whether it was tested and found wanting, never read at all, or ruled
+    out for want of history. Only the first of those is the market talking.
+    """
+    # A symbol the scan could not read at all is DROPPED, and a dropped symbol
+    # produces no error anywhere — the list simply comes back one name shorter.
+    # That is how M&M and GVT&D stayed absent from every CPR watchlist while
+    # their files sat on disk: the reader looked for them under a name the
+    # writer never uses. Reporting the count here is what makes the next
+    # instance of that visible instead of invisible.
+    unreadable = asked - out.scanned
+    if unreadable:
+        out.warnings.append(
+            f"{unreadable} of {asked} symbols had no {out.timeframe} bars "
+            f"and were not scanned")
+
+    # Too young for the deepest average this board asks for. On the weekly board
+    # the 200 SMA is four years of history, which ten F&O names genuinely do not
+    # have — recent listings like SWIGGY and HYUNDAI. `rolling_sma` returns None
+    # for them and the scanner correctly declines to fire. That refusal is right,
+    # and it is also invisible, so it gets said out loud.
+    if out.thin:
+        shown = sorted(out.thin)
+        names = ", ".join(shown[:5])
+        more = f" and {len(shown) - 5} more" if len(shown) > 5 else ""
+        out.warnings.append(
+            f"{len(shown)} symbols are too young for the full {periods[-1]}-"
+            f"bar average and cannot appear on lists needing it: {names}{more}")
+
+
+def describe(run: ScanRun) -> list[str]:
+    """Console lines, for the CLI and the logs."""
+    lines = [f"  {run.timeframe} @ {run.fired_at:%Y-%m-%d %H:%M} - {run.status}"]
+    if run.note:
+        lines.append(f"    {run.note}")
+    for mode, label in sorted(run.bar_labels.items()):
+        lines.append(f"    {mode}: {label}")
+    if not run.ok:
+        return lines
+    for scanner in registry.for_timeframe(run.timeframe):
+        hits = run.by_scanner().get(scanner.id, [])
+        lines.append(f"    {scanner.id:<20} {len(hits):>4}  {scanner.label}")
+    return lines

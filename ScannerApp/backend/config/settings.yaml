@@ -1,0 +1,86 @@
+# Scanner app settings.
+#
+# This app owns no scanning logic and no bar history. It imports the former
+# from the three projects below and reads the latter through CPR's cache,
+# which reads LLReclaim's. One definition of every rule.
+
+paths:
+  # Roots of the sibling projects. Resolved against backend/, so these walk up
+  # out of ScannerApp/backend/. A wrong path fails here, naming the key, rather
+  # than surfacing as a ModuleNotFoundError three imports later.
+  cpr: ../../CPR
+  llreclaim: ../../LLReclaim
+  dowbreak: ../../DowBreakout
+
+universe:
+  # Named list in CPR's config/universe.yaml. F&O is the right default: these
+  # scanners need hourly bars, and hourly history outside F&O is thin.
+  default: fno
+
+session:
+  # NSE regular session, IST. Used to decide whether a bar has finished, which
+  # is the single most important judgement this app makes.
+  open: "09:15"
+  close: "15:30"
+  timezone: Asia/Kolkata
+
+schedule:
+  # Clock times, IST, market days only. These deliberately fire BEFORE each
+  # candle closes, which is what the "about to close" scanners need. The
+  # "closes above" scanners read the previous, completed candle at the same
+  # tick - see session.py.
+  hourly: ["10:10", "11:10", "12:10", "13:10", "14:10", "15:05"]
+  daily: ["15:00"]
+  weekly:
+    day: fri
+    times: ["12:00"]
+  # Run a tick on startup, so a restart mid-session does not leave the UI
+  # showing nothing until the next scheduled time.
+  run_on_startup: true
+
+# Bringing the SHARED cache up to date, after the close.
+#
+# 60m had no scheduled owner until 18-Dec-2026: daily.sh fetched 1d and 1wk, and
+# 60m was refreshed only as a side effect of running `cpr.py swing`. Found at 1d
+# current through 17 Dec while 60m had stopped on the 15th, which left every
+# hourly average jumping a two-session hole.
+#
+# This app reads 60m every trading hour, so it keeps 60m fresh rather than
+# depending on someone having run a scan. daily.sh now fetches it too - belt and
+# braces, for days this app is not running.
+settle:
+  # 16:15 IST. The last hourly bar closes at 15:30; the extra margin is for the
+  # provider finalising its values, not for the bar closing. `cache.merge` now
+  # refuses any bar whose period is still open, so being early would cost a
+  # revision rather than a corrupt cache - but not paying that is better.
+  at: "16:15"
+  # Only the intervals this app actually reads. 1wk and 1mo are DERIVED from the
+  # daily series by CPR's derive.py, so fetching 1d covers them.
+  intervals: ["60m", "1d"]
+  # Argument list, not a shell string, so nothing is word-split or
+  # glob-expanded. {interval} is substituted. Run from paths.llreclaim.
+  #
+  # Shelling out rather than fetching here for the same reason CPR does:
+  # LLReclaim owns the universe, the provider client, rate limiting,
+  # corporate-action detection and the cache writer. A second implementation
+  # would drift from the first exactly as a second copy of the bars would.
+  command: ["python3", "llr.py", "fetch", "--interval", "{interval}", "-q"]
+  timeout_seconds: 1800
+  enabled: true
+
+scan:
+  # Moving averages every scanner measures against, in bars of its timeframe.
+  sma_periods: [20, 50, 200]
+  # "Tight picture": all three SMAs within this % of each other.
+  cluster_pct: 3.0
+  # Narrow CPR: width below this % of close.
+  max_width_pct: 0.15
+  # How close counts as "about to close above" - the forming bar must be
+  # within this % of the barrier, on the right side of it.
+  about_to_close_pct: 0.5
+
+store:
+  path: data/scans.db
+  # Scan history is what lets the UI say "this name has been listed three days
+  # running". Pruned so the file cannot grow without bound.
+  keep_days: 180
