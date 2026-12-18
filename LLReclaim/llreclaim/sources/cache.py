@@ -22,11 +22,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-from ..bars import IST, OHLCV
+from ..bars import IST, OHLCV, bar_is_complete
 from ..logging_setup import get_logger
 from ..paths import ensure_dir
 
@@ -218,11 +219,51 @@ class BarCache:
 
     # ---------------------------------------------------------------- write
 
+    @staticmethod
+    def _settled(symbol: str, interval: str, fresh: pd.DataFrame,
+                 now: datetime | None = None) -> pd.DataFrame:
+        """`fresh` without any trailing rows whose period has not closed.
+
+        Only the TAIL is trimmed. An incomplete bar in the middle of a series
+        would be a provider fault rather than a forming candle, and silently
+        dropping interior rows would punch holes in history that look exactly
+        like a missing session.
+        """
+        if len(fresh) == 0:
+            return fresh
+        keep = len(fresh)
+        while keep and not bar_is_complete(fresh.index[keep - 1].to_pydatetime(),
+                                           interval, now):
+            keep -= 1
+        if keep == len(fresh):
+            return fresh
+        dropped = fresh.index[keep:]
+        log.info("%s %s: held back %d forming bar(s) (%s) - not yet closed",
+                 symbol, interval, len(dropped),
+                 ", ".join(ts.strftime("%Y-%m-%d %H:%M") for ts in dropped))
+        return fresh.iloc[:keep]
+
     def merge(self, symbol: str, interval: str, fresh: pd.DataFrame,
-              dry_run: bool = False) -> MergeStats:
-        """Union fresh bars into the cache. Never evicts. New wins on overlap."""
+              dry_run: bool = False, now: datetime | None = None) -> MergeStats:
+        """Union fresh bars into the cache. Never evicts. New wins on overlap.
+
+        Bars whose period has not closed are refused. yfinance returns the
+        FORMING candle as the last row, and this cache is read by every scanner
+        and every backtest across four projects — a partial bar written here is
+        indistinguishable from a real one, corrects itself only at the next
+        fetch, and anything running in between computes correctly from a candle
+        that does not exist yet.
+
+        The guard belongs at this boundary rather than in each caller: a fetch
+        run during market hours is an ordinary thing to do (CPR's `maybe_refresh`
+        does it automatically whenever a scan finds the cache behind, with no
+        time-of-day check), so making it SAFE beats asking every caller to
+        remember. `resample.py` already applies the same rule to derived
+        intervals; this extends it to the ones the provider serves directly.
+        """
         existing = self.read(symbol, interval)
         fresh = self._normalise(fresh) if fresh is not None and len(fresh) else self._empty()
+        fresh = self._settled(symbol, interval, fresh, now)
 
         if len(fresh) == 0:
             return MergeStats(symbol, interval, len(existing), 0, 0, 0, len(existing))

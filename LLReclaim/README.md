@@ -19,13 +19,21 @@ Nothing transmits anywhere without `--send`.
 ## Every day
 
 ```bash
-./scripts/daily.sh                    # fetch 1d + 1wk, advance the paper book, alert (~35s)
+./scripts/daily.sh                    # fetch 1d + 1wk + 60m, advance the paper book, alert
 ./scripts/daily.sh --send --via=callmebot      # the same, but actually send
 ```
 
 Run after the close — NSE closes 15:30 IST and the daily bar settles a few
 minutes later, so 16:30 is safe. It takes the universe from
 `config/settings.yaml`, not a flag, and exits non-zero if a step fails.
+
+`60m` was added on 18-Dec-2026. Until then it had no scheduled owner: it was
+refreshed only as a side effect of running `cpr.py swing`, so on days nobody ran
+a swing scan it stopped. It was found with `1d` current through the 17th and
+`60m` stopped on the **15th**, which left every hourly average spanning a
+two-session hole — correct arithmetic over the wrong window, with nothing
+raised. ScannerApp also settles it at 16:15; the overlap is deliberate and
+harmless, since merging never evicts.
 
 ---
 
@@ -43,6 +51,24 @@ python3 llr.py fetch --interval 15m --index nifty500 # intraday
 The cache **accumulates** — every fetch adds and never evicts, so it reaches
 further back than any single download can. It lives in `data/`, is gitignored,
 and is worth backing up.
+
+It also **holds only settled bars**. yfinance returns the forming candle as the
+last row, so a fetch during market hours would otherwise write a half-built bar
+that nothing downstream can tell from a real one — and this cache is read by
+every scanner and every backtest across four projects. `merge` refuses any bar
+whose period has not closed, and says so:
+
+```
+RELIANCE 60m: held back 1 forming bar(s) (2026-12-18 14:15) - not yet closed
+```
+
+So `llr.py fetch` is **safe to run at any hour**. Nothing is lost: the bar
+arrives on the next fetch after it finishes. Only the tail is trimmed — an
+incomplete bar mid-series is a provider fault, not a forming candle, and dropping
+interior rows would punch a hole that looks like a missing session. The
+arithmetic is in `llreclaim/bars.py` (`bar_end`, `bar_is_complete`,
+`drop_forming`), which is also what CPR and ScannerApp read, so the writer and
+the readers cannot disagree about whether a bar is finished.
 
 | flag | meaning |
 |---|---|

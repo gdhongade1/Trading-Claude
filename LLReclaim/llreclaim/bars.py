@@ -12,7 +12,7 @@ the single crossing point between the two worlds.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -146,6 +146,108 @@ def parse_tod(value: str | int | time) -> time:
         raise ValueError(f"Bad time of day '{text}'; expected 'HH:MM'.")
     hh, mm = text.split(":")[:2]
     return time(int(hh), int(mm))
+
+
+# --------------------------------------------------------------------------- #
+# Is a bar finished? The clock-aware question, as opposed to the date-aware one.
+#
+# `resample.py` already states the principle for derived intervals: "Partial
+# buckets at the end of the series are dropped... Keeping it would hand the
+# engine a bar the market never printed." The same hazard exists for the
+# intervals the provider serves directly, where it had never been applied —
+# yfinance returns the FORMING candle as the last row, and nothing downstream
+# can tell it from a finished one.
+#
+# Measured live on 2026-12-18: the 60m bar stamped 12:15 carried 374,608 volume
+# at 12:45 against 1,148,154 for the completed 11:15 bar, and 894,595 when
+# probed again at 13:13 — a candle accumulating in real time, shaped exactly
+# like a whole one. A scanner handed it computes a perfectly correct answer
+# about a bar that does not exist yet.
+#
+# This lives here, in the lowest layer, because the cache writer, the scanners
+# and the scheduled app all need the same answer and a second copy would drift
+# from the first in exactly the way a second copy of the bars would.
+# --------------------------------------------------------------------------- #
+
+# How long a bar of each intraday interval covers. Calendar intervals are
+# handled by period arithmetic below rather than by a duration.
+INTRADAY_SPAN = {
+    "1m": timedelta(minutes=1),
+    "2m": timedelta(minutes=2),
+    "3m": timedelta(minutes=3),
+    "5m": timedelta(minutes=5),
+    "10m": timedelta(minutes=10),
+    "15m": timedelta(minutes=15),
+    "30m": timedelta(minutes=30),
+    "60m": timedelta(hours=1),
+}
+
+
+def session_end(day: date) -> datetime:
+    """When trading stops on `day`, IST."""
+    return datetime.combine(day, SESSION_CLOSE, tzinfo=IST)
+
+
+def bar_end(ts: datetime, interval: str) -> datetime | None:
+    """When the bar stamped `ts` stops accepting trades, or None if unknown.
+
+    Bars are labelled by their OPEN time, so the 60m bar stamped 12:15 covers
+    12:15-13:15 and is finished from 13:15.
+
+    The clip to the session close is the part that is easy to miss: the last
+    hourly bar of an NSE session is stamped 15:15 but covers only 15:15-15:30,
+    because the exchange shuts before a full hour elapses. Without the clip
+    every session's final bar would be held "incomplete" until 16:15, long
+    after it had in fact closed.
+
+    None for an interval whose length is not known here, which callers treat as
+    "cannot judge" rather than as either answer.
+    """
+    ist = ts.astimezone(IST)
+    span = INTRADAY_SPAN.get(interval)
+    if span is not None:
+        return min(ist + span, session_end(ist.date()))
+    if interval == "1d":
+        return session_end(ist.date())
+    if interval == "1wk":
+        # Through the Friday of the bar's week. Weekly bars are stamped with
+        # their Monday.
+        return session_end(ist.date() + timedelta(days=4 - ist.weekday()))
+    if interval == "1mo":
+        day = ist.date()
+        nxt = (date(day.year + 1, 1, 1) if day.month == 12
+               else date(day.year, day.month + 1, 1))
+        last = nxt - timedelta(days=1)
+        while last.weekday() >= 5:              # back off a weekend
+            last -= timedelta(days=1)
+        return session_end(last)
+    return None
+
+
+def bar_is_complete(ts: datetime, interval: str,
+                    now: datetime | None = None) -> bool:
+    """Has the bar stamped `ts` finished trading?
+
+    `now` is a parameter rather than a call to the clock so this is testable
+    against a frozen time, which is the only way to test it honestly.
+
+    An interval `bar_end` cannot measure returns True: refusing to write bars
+    of an interval this module does not model would be a silent data outage,
+    which is worse than the thing the guard protects against.
+    """
+    end = bar_end(ts, interval)
+    if end is None:
+        return True
+    return (now or datetime.now(IST)).astimezone(IST) >= end
+
+
+def drop_forming(bars: list[Bar], interval: str,
+                 now: datetime | None = None) -> list[Bar]:
+    """`bars` without any trailing bar whose period has not closed."""
+    out = list(bars)
+    while out and not bar_is_complete(out[-1].ts, interval, now):
+        out.pop()
+    return out
 
 
 def same_session(a: Bar, b: Bar) -> bool:
