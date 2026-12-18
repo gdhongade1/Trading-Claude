@@ -121,6 +121,58 @@ def coinflip_win_pct(median_risk_pct: float, target_pct: float) -> float:
     return 100.0 * median_risk_pct / total if total > 0 else 0.0
 
 
+def best_per_week(trades, cap: int, rank: str = "tight"):
+    """Keep only the `cap` best setups entered in each ISO week.
+
+    "Take 4-5 trades a week, just choose the best setups" needs a decision the
+    engine cannot make: it runs each symbol independently and has no view
+    across the universe, so it cannot know that this Tuesday offered forty
+    candidates and only five should be taken.
+
+    Both rankings available order by stop distance as a percentage of entry,
+    which for a fixed percentage target is the same as ordering by reward:risk.
+    It is rankable at entry time from information the bar already carries, which
+    is what makes it a selection rule rather than hindsight. Ranking by outcome
+    would be worthless, and ranking by anything needing later bars would be
+    lookahead.
+
+    - `tight` — the smallest stops, i.e. the best reward:risk. The obvious
+      reading of "best setup".
+    - `wide` — the largest stops, i.e. the most room beyond the overnight gap
+      distribution.
+
+    `tight` is the default because it is what "best" normally means, **not
+    because it measured better — on the daily swing-high breakout it measured
+    far worse** (-0.881R at a 0.48% median stop, against -0.158R for `wide` at
+    5.63%). A stop a fraction of a daily range below the entry is the stop a gap
+    jumps over, so selecting hardest for reward:risk selects hardest for trades
+    that never get the reward:risk they were promised. Whenever a run shows a
+    high `cf` with a collapsing `exp R`, this is the shape to suspect: see the
+    README section on the swing-high breakout.
+
+    Neither ranking produced a positive expectancy.
+
+    One honest limitation: this filters the engine's completed trades rather
+    than preventing the un-taken ones from ever opening. In a mode where a
+    symbol can hold only one position at a time, declining a trade could in
+    principle have freed that symbol for a different one later. With median
+    holds of one to four bars and a cap well below the candidate count the
+    effect is small, but it is an approximation and not an exact simulation of
+    a five-slot book.
+    """
+    if cap <= 0:
+        return trades
+    weeks: dict[tuple, list] = {}
+    for trade in trades:
+        iso = trade.entry_ts.isocalendar()
+        weeks.setdefault((iso[0], iso[1]), []).append(trade)
+    kept = []
+    for bucket in weeks.values():
+        bucket.sort(key=lambda t: t.risk_pct, reverse=(rank == "wide"))
+        kept.extend(bucket[:cap])
+    return sorted(kept, key=lambda t: t.entry_ts)
+
+
 def row_for(trades, stop: str, target: str, costs: Costs) -> dict | None:
     summary = summarise(trades, stop, target)
     if summary is None:
@@ -255,6 +307,17 @@ def main(argv=None) -> int:
     p.add_argument("--max-sma-spread", type=float, default=0.0,
                    help="the tight picture: enter only when the SMAs sit "
                         "within this %% of each other. 0 = off")
+    p.add_argument("--swing-breakout", action="store_true",
+                   help="trade the break of a confirmed swing high; the stack "
+                        "becomes a filter at the breakout rather than the "
+                        "trigger")
+    p.add_argument("--per-week", type=int, default=0, metavar="N",
+                   help="take only the N tightest-risk setups entered in each "
+                        "week. 0 = take everything")
+    p.add_argument("--rank", default="tight", choices=("tight", "wide"),
+                   help="what 'best' means when --per-week caps the count: "
+                        "the tightest stops (best reward:risk) or the widest "
+                        "(most room beyond the overnight gap distribution)")
     p.add_argument("--marubozu", type=float, default=0.0, metavar="FRAC",
                    help="the crossing candle must be a bullish marubozu with a "
                         "body at least FRAC of its range (e.g. 0.8). 0 = off")
@@ -288,6 +351,7 @@ def main(argv=None) -> int:
         entry_delay=args.entry_delay,
         max_sma_spread_pct=args.max_sma_spread,
         min_body_frac=args.marubozu,
+        swing_high_breakout=args.swing_breakout,
         max_risk_pct=args.max_risk)
     costs = Costs(slippage_pct=args.slippage)
 
@@ -304,6 +368,10 @@ def main(argv=None) -> int:
     if params.max_sma_spread_pct > 0:
         gates.append(f", SMAs within {params.max_sma_spread_pct:g}% of "
                      f"each other")
+    if params.swing_high_breakout:
+        gates[0] = " on a confirmed swing-high break"
+    if args.per_week:
+        gates.append(f", best {args.per_week} per week by reward:risk")
     if params.min_body_frac > 0:
         gates.append(f", crossing candle a marubozu "
                      f"(body >= {params.min_body_frac:g} of range)")
@@ -334,6 +402,7 @@ def main(argv=None) -> int:
         trades, signals, skipped = collect(datasets, args.stop, target,
                                            params, costs, args.max_hold,
                                            start=window[0], end=window[1])
+        trades = best_per_week(trades, args.per_week, args.rank)
         row = row_for(trades, args.stop, target, costs)
         if row is not None:
             rows.append(row)

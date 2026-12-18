@@ -532,9 +532,119 @@ strongly trending years and bleeds in the rest, which is why the aggregate
 t-statistic of +2.61 is misleading — it treats 5,420 trades as independent when
 they are overwhelmingly driven by a handful of market-wide moves.
 
-**This is where the project stops.** The entry condition, on every timeframe,
-target, stop and filter tested, reduces to a position in the Indian market's own
-direction. Nothing found here separates it from that.
+## The swing-high breakout, and what "best setups" turned out to mean
+
+The last variant tested. Daily bars, Nifty 500. Let price cross all three CPRs
+and all three SMAs, let it **form a swing high**, then enter on the break of
+that swing high; stop below the swing high, 2% target. Requirement attached to
+it: **4–5 trades a week, choosing the best setups.**
+
+```bash
+python3 -m stack_backtest.run --timeframe 1d --index nifty500 \
+        --target pct2.0 --stop swing_high --swing-breakout
+```
+
+The entry is a genuine change rather than a reparameterisation. `--swing-breakout`
+requires a confirmed swing high (strength 3, so knowable at least three bars
+late), a close above it, and that the **previous** close was not already above
+that same level — the level has to actually break on this bar. `require_cross`
+is not consulted in this mode: the stack condition is what allows the swing high
+to count, and the break is the trigger.
+
+### Taking every signal
+
+```
+stop          target        n   win%    be%   edge     cf   exp R      t    PF  risk%     net%  amb%
+swing_high    pct2.0    26724   47.0   54.8   -7.8   -2.2  -0.262 -13.44  0.81   1.93    -7390   3.8
+```
+
+This is the **first configuration in the whole project where reward:risk exceeds
+1** — a 2% target against a 1.93% median stop is 1.03R, which is what moving the
+stop from a swing *low* up to the swing *high* buys. It is also the most
+decisively losing one: −0.262R per trade, t = −13.44, both out-of-sample halves
+negative (−0.193 and −0.331).
+
+The reason is in the exit counts, not the win rate:
+
+```
+not taken: gapped_through_stop 1661
+exits:     target 34%, gap_target 33%, stop 25%, gap_stop 20%
+gapped through a level: 45.1%
+```
+
+A stop placed just under a swing high sits roughly one daily range below the
+entry. Indian equities gap over that distance constantly: **one trade in five
+exits by gapping through the stop**, filling below it, and another 1,661 setups
+never open because the next bar's open is already past the stop. The 1.03R the
+geometry promises is not the 1.03R that gets paid — gap fills make the realised
+loss larger than the planned one, on a fifth of all trades.
+
+### "Best setups" — the ranking is the whole result
+
+`--per-week N` keeps the N best setups in each ISO week and discards the rest.
+The first definition of "best" tried was the obvious one, **tightest stop** (best
+reward:risk):
+
+```
+          stop        target      n   win%    be%     cf   exp R      t    PF  risk%    net%
+top 5/wk  swing_high  pct2.0   3567   29.8   28.3  +10.5  -0.881  -7.26  0.65   0.48   -1449
+top 10/wk swing_high  pct2.0   6875   32.7   34.1   +6.8  -0.670  -9.86  0.65   0.70   -3078
+top 20/wk swing_high  pct2.0  12524   37.1   41.3   +3.1  -0.472 -11.92  0.67   1.03   -5589
+all       swing_high  pct2.0  26724   47.0   54.8   -2.2  -0.262 -13.44  0.81   1.93   -7390
+```
+
+**Selecting the best-looking setups made the result three times worse.** This is
+worth stating plainly because the `cf` column says the opposite: it climbs to
++10.5, its best value anywhere in this project, exactly where expectancy
+collapses to −0.881R. The filter is selecting for a 0.48% stop — 4R of target
+against a quarter of a daily range — which is precisely the stop width the gap
+distribution annihilates. `cf` assumes a stop that gets honoured at its price.
+These do not.
+
+So the ranking was inverted — **widest stop**, i.e. the most room beyond the gap
+distribution:
+
+```bash
+python3 -m stack_backtest.run --timeframe 1d --index nifty500 \
+        --target pct2.0 --stop swing_high --swing-breakout --per-week 5 --rank wide
+```
+
+```
+          stop        target      n   win%    be%     cf   exp R      t    PF  risk%    net%
+top 5/wk  swing_high  pct2.0   3567   58.3   76.7  -15.5  -0.158  -8.10  0.82   5.63   -1302
+top 10/wk swing_high  pct2.0   6875   55.7   72.1  -12.9  -0.162  -7.95  0.82   4.37   -2279
+top 20/wk swing_high  pct2.0  12524   52.3   66.3   -9.8  -0.234 -11.73  0.79   3.28   -4435
+```
+
+Gap exits fall from 20% to 9% and ambiguous bars from 3.8% to 1.8%, confirming
+the diagnosis. Expectancy improves from −0.881R to −0.158R. **It is still
+negative, and now the informational deficit is at its largest anywhere in this
+project: 58.3% actual against 76.7% needed, −18.4 points, t = −8.10.** A 2%
+target against a 5.6% stop is 0.36R, so a high win rate is mandatory, and the
+signal delivers nowhere near it.
+
+Both rankings lose, in opposite ways, and the honest reading is that neither is
+wrong about selection — the signal has no edge to select from. Ranking by
+reward:risk picks trades the gaps destroy; ranking by gap-resistance picks trades
+whose geometry cannot pay. The 4–5 trades a week are available (3,567 trades over
+713 weeks is exactly 5), but at −1,302% cumulative rather than the +2–3% a week
+they were meant to produce.
+
+### On the weekly cap itself
+
+`best_per_week` filters *completed* trades, which is an approximation and is
+documented as one in `run.py`. A live 5-a-week rule would have to choose at the
+moment each signal fires, without knowing which setups the rest of the week will
+bring. The backtest version chooses with hindsight over the whole week, so it is
+**more favourable than the live rule**, not less. That matters for reading the
+numbers above: a real implementation does worse than these.
+
+**This is where the project stops.** The entry condition — on hourly, daily and
+weekly bars; with swing-low, candle-low, 200-SMA and swing-high stops; at 1%
+through 6% targets; filtered by MA alignment, delayed entry, SMA compression and
+marubozu bodies; and selected both for and against reward:risk — reduces to a
+position in the Indian market's own direction. Nothing found here separates it
+from that.
 
 ## How it is built
 

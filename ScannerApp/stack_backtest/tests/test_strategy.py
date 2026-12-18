@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from stack_backtest import data as dataload
+from stack_backtest import run as runner
 from stack_backtest import strategy
 from stack_backtest.strategy import (
     STOPS,
@@ -46,6 +47,7 @@ def make_data(closes: list[float], *, tc: float = 100.0,
               smas: list[dict[int, float] | None] | None = None,
               swing_lows: list[float | None] | None = None,
               bars: list[Bar] | None = None,
+              swing_highs: list[float | None] | None = None,
               timeframe: str = dataload.HOURLY) -> dataload.SymbolData:
     """A SymbolData with every CPR at `tc` and controllable SMAs/swings."""
     series = bars or [bar(i, c) for i, c in enumerate(closes)]
@@ -60,7 +62,11 @@ def make_data(closes: list[float], *, tc: float = 100.0,
         monthly_cpr={dataload.period_key(session, dataload.MONTHLY): cpr},
         smas=smas if smas is not None else [{20: 90.0, 50: 80.0, 200: 70.0}] * len(series),
         swing_lows=(swing_lows if swing_lows is not None
-                    else [95.0] * len(series)))
+                    else [95.0] * len(series)),
+        # None by default: the non-breakout modes never read it, and a
+        # placeholder number would let a breakout test pass by accident.
+        swing_highs=(swing_highs if swing_highs is not None
+                     else [None] * len(series)))
 
 
 # --- the crossing rule ----------------------------------------------------- #
@@ -498,6 +504,76 @@ def test_the_entry_signal_is_unchanged_by_later_bars():
             assert a.entry == b.entry
 
 
+# --- the swing-high breakout mode ------------------------------------------- #
+
+BREAKOUT = EntryParams(swing_high_breakout=True)
+
+
+def test_a_confirmed_swing_high_is_reported_late_like_a_low():
+    bars = [bar(i, c, high=c + 1, low=c - 1) for i, c in
+            enumerate([100.0, 102.0, 104.0, 110.0, 106.0, 103.0, 101.0])]
+    highs = dataload.confirmed_swing_highs(bars, strength=2)
+    assert highs[:5] == [None, None, None, None, None]
+    assert highs[5] == pytest.approx(111.0)      # bar 3's high
+
+
+def test_the_breakout_fires_on_the_bar_that_clears_the_level():
+    data = make_data([99.0, 99.5, 101.0, 102.0],
+                     swing_lows=[95.0] * 4)
+    data.swing_highs = [100.0] * 4
+    fired = [i for i in range(4)
+             if entry_signal(i, data, BREAKOUT) is not None]
+    # bar 2 is the first close above 100.0; bar 3 is a continuation, not a break.
+    assert fired == [2]
+
+
+def test_no_confirmed_swing_high_means_no_breakout():
+    data = make_data([99.0, 101.0])
+    data.swing_highs = [None, None]
+    assert entry_signal(1, data, BREAKOUT) is None
+
+
+def test_the_stop_is_the_swing_high_and_sits_just_under_the_entry():
+    data = make_data([99.0, 99.5, 100.4], swing_lows=[95.0] * 3)
+    data.swing_highs = [100.0] * 3
+    levels = entry_signal(2, data, BREAKOUT)
+    assert levels is not None
+    assert STOPS["swing_high"](levels) == pytest.approx(100.0)
+    # The point of the mode: risk is a fraction of a percent, not 3%.
+    risk = (levels.entry - 100.0) / levels.entry * 100.0
+    assert risk < 0.5
+
+
+def test_the_stack_still_filters_a_breakout():
+    """The stack is a filter here, but it is not optional."""
+    data = make_data([99.0, 99.5, 101.0],
+                     smas=[{20: 90.0, 50: 80.0, 200: 105.0}] * 3)
+    data.swing_highs = [100.0] * 3
+    assert entry_signal(2, data, BREAKOUT) is None
+
+
+def test_a_breakout_does_not_need_a_simultaneous_stack_crossing():
+    """The whole point: the stack may have been cleared long before."""
+    data = make_data([101.0, 101.5, 102.0, 103.0], swing_lows=[95.0] * 4)
+    data.swing_highs = [102.5] * 4
+    # Price is above the stack on every bar, so there is no stack crossing at
+    # bar 3 - but there IS a swing-high break, and that must fire.
+    assert entry_signal(3, data, BREAKOUT) is not None
+    assert entry_signal(3, data, EntryParams()) is None
+
+
+def test_the_marubozu_gate_applies_to_the_breakout_bar():
+    smas = {20: 90.0, 50: 85.0, 200: 80.0}
+    wicky = [ohlc(0, 95.0, 96.0, 94.0, 95.0),
+             ohlc(1, 99.0, 100.0, 98.0, 99.0),
+             ohlc(2, 104.0, 110.0, 100.0, 106.0)]       # body 0.2
+    data = make_data([], smas=[smas] * 3, bars=wicky)
+    data.swing_highs = [100.0] * 3
+    assert entry_signal(2, data, BREAKOUT) is not None
+    strict = EntryParams(swing_high_breakout=True, min_body_frac=0.8)
+    assert entry_signal(2, data, strict) is None
+
+
 # --- timeframes ------------------------------------------------------------- #
 
 def test_the_tradeable_timeframes_are_the_three_boards():
@@ -534,3 +610,44 @@ def test_a_single_daily_bar_governs_nothing():
     days = [Bar(ts=START, open=100.0, high=110.0, low=90.0,
                 close=100.0, volume=1)]
     assert dataload.daily_levels_by_session(days) == {}
+
+
+# --- the weekly best-N cap -------------------------------------------------
+#
+# The ranking is not a cosmetic choice: on the daily swing-high breakout the two
+# directions differ by 0.72R. These pin the selection down so neither silently
+# becomes the other.
+
+def _trade(day: int, risk_pct: float):
+    """Just enough of a Trade for `best_per_week` - it reads two fields."""
+    class _T:
+        entry_ts = START + timedelta(days=day)
+    t = _T()
+    t.risk_pct = risk_pct
+    return t
+
+
+def test_the_cap_keeps_the_tightest_stops_when_ranking_tight():
+    trades = [_trade(0, 5.0), _trade(1, 1.0), _trade(2, 3.0)]
+    kept = runner.best_per_week(trades, 2, "tight")
+    assert sorted(t.risk_pct for t in kept) == [1.0, 3.0]
+
+
+def test_the_cap_keeps_the_widest_stops_when_ranking_wide():
+    trades = [_trade(0, 5.0), _trade(1, 1.0), _trade(2, 3.0)]
+    kept = runner.best_per_week(trades, 2, "wide")
+    assert sorted(t.risk_pct for t in kept) == [3.0, 5.0]
+
+
+def test_the_cap_applies_per_week_not_across_the_whole_series():
+    # START is a Monday, so days 0-1 are one ISO week and days 7-8 the next.
+    trades = [_trade(0, 9.0), _trade(1, 8.0), _trade(7, 1.0), _trade(8, 2.0)]
+    kept = runner.best_per_week(trades, 1, "tight")
+    # One from each week - and NOT the two globally tightest, which both sit in
+    # the second week.
+    assert sorted(t.risk_pct for t in kept) == [1.0, 8.0]
+
+
+def test_a_cap_of_zero_takes_everything():
+    trades = [_trade(0, 5.0), _trade(1, 1.0)]
+    assert runner.best_per_week(trades, 0, "tight") is trades

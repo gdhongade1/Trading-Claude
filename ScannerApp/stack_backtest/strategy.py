@@ -67,6 +67,10 @@ class StackLevels:
     swing_low: float | None
     cprs: dict[str, Cpr]
     smas: dict[int, float]
+    # The confirmed swing high this entry broke, in breakout mode. It is both
+    # the trigger and the stop: price closing back under the level it just
+    # cleared says the breakout failed.
+    swing_high: float | None = None
     # The low of the bar that signalled. With `entry_delay = 0` that is the
     # crossing candle itself, which is what the "below the crossing candle's
     # low" stop means; with a delay it is the bar the levels were taken from,
@@ -108,6 +112,12 @@ class EntryParams:
     # at or near the low - conviction through the whole session rather than a
     # poke above the levels that got sold into.
     min_body_frac: float = 0.0
+    # Trade the break of a confirmed swing high instead of the stack crossing.
+    # The stack is then a FILTER that must hold at the breakout, rather than
+    # the trigger: price may have crossed the averages weeks earlier, pulled
+    # back, built a swing high, and only now broken it. That is the point of
+    # the mode - see `entry_signal`.
+    swing_high_breakout: bool = False
     # Skip an entry whose stop sits further than this below it. 0 = off.
     # Relevant here because the median swing low is ~1.8% away and the tail
     # reaches past 5%, where a 1% target is a very poor reward:risk.
@@ -155,6 +165,11 @@ STOPS = {
     # stop available here, and the one a breakout trader actually uses: if price
     # returns below the candle that broke out, the breakout failed.
     "crossing_low": lambda L: _below(L.crossing_low, L.entry),
+    # "SL below the swing high" - the level the breakout cleared, which becomes
+    # support if the break is real. Necessarily close to the entry, since the
+    # entry is the close that first got above it, so this is the one rule here
+    # that produces a reward:risk ABOVE 1 against a 2% target.
+    "swing_high": lambda L: _below(L.swing_high, L.entry),
     # "Below the crossing candle's low or the 200 SMA, whichever is far."
     "low_or_200": _low_or_slow_sma,
     # The nearer of the two, for contrast - the same two levels read the other
@@ -303,6 +318,50 @@ def is_crossing(i: int, data: SymbolData, params: EntryParams) -> bool:
     return not _above_stack(data.bars[i - 1].close, prev_cprs, prev_smas)
 
 
+def _breakout_levels(i: int, data: SymbolData, params: EntryParams,
+                     bar, cprs, smas) -> StackLevels | None:
+    """The swing-high breakout trigger, with the stack already verified.
+
+    Three things must hold at bar `i`:
+
+    1. a swing high is confirmed and knowable (`swing_highs[i]`);
+    2. this close is above it;
+    3. the PREVIOUS close was not — so this is the bar that broke it, not the
+       fifth bar of a move that broke it last week.
+
+    The stack condition is checked by the caller and acts as a filter here
+    rather than a trigger. That is the difference from every other mode in this
+    file: price may have cleared the averages and the CPRs weeks ago, pulled
+    back, built a swing high above them, and only now broken it.
+
+    `require_cross` is deliberately not consulted. In this mode the breakout is
+    the crossing, and also demanding a simultaneous stack crossing would ask
+    for both events on one bar, which almost never happens and is not what was
+    asked for.
+    """
+    level = data.swing_highs[i]
+    if level is None or bar.close <= level:
+        return None
+    if i == 0:
+        return None
+    # In this mode the breakout bar IS the crossing candle, so a marubozu
+    # requirement applies to it. Without this the gate would sit after the
+    # early return above and be silently ignored whenever the two flags were
+    # combined - a filter that reports nothing and does nothing.
+    if params.min_body_frac > 0 and not is_marubozu(bar, params.min_body_frac):
+        return None
+    # The previous bar must have been under the SAME level. Comparing against
+    # the previous bar's own swing high would let a newly-confirmed, lower high
+    # turn a continuing move into a fresh breakout.
+    if data.bars[i - 1].close > level:
+        return None
+
+    return StackLevels(entry=bar.close, swing_low=data.swing_lows[i],
+                       cprs=cprs, smas=dict(smas), bar_low=bar.low,
+                       crossing_low=bar.low, swing_high=level,
+                       body_frac=body_fraction(bar) or 0.0)
+
+
 def entry_signal(i: int, data: SymbolData,
                  params: EntryParams) -> StackLevels | None:
     """Does the hourly bar at index `i` complete the entry condition?
@@ -359,6 +418,9 @@ def entry_signal(i: int, data: SymbolData,
         spread = sma_spread_pct(smas)
         if spread is None or spread > params.max_sma_spread_pct:
             return None
+
+    if params.swing_high_breakout:
+        return _breakout_levels(i, data, params, bar, cprs, smas)
 
     crossed_at = i - params.entry_delay
     if crossed_at < 0 or not is_crossing(crossed_at, data, params):

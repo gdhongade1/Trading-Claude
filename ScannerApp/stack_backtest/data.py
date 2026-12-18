@@ -91,6 +91,7 @@ class SymbolData:
     monthly_cpr: dict[tuple, Cpr]           # (year, month) -> CPR in force
     smas: list[dict[int, float] | None]     # per traded bar, None while warming
     swing_lows: list[float | None]          # per traded bar, last CONFIRMED low
+    swing_highs: list[float | None]         # per traded bar, last CONFIRMED high
 
     @property
     def hourly(self) -> list[Bar]:
@@ -140,6 +141,29 @@ def daily_levels_by_session(daily: list[Bar]) -> dict[date, Cpr]:
     out: dict[date, Cpr] = {}
     for i, bar in enumerate(daily[:-1]):
         out[daily[i + 1].session] = cpr_from(bar)
+    return out
+
+
+def confirmed_swing_highs(bars: list[Bar], strength: int = 3
+                          ) -> list[float | None]:
+    """Per bar, the most recent swing HIGH knowable by its close.
+
+    The mirror of `confirmed_swing_lows`, and lookahead-free for the same
+    reason: `PivotDetector` reports a pivot only on the bar that confirms it,
+    so a high at bar `i` is absent from `out[i-1]`.
+
+    This is the level a breakout entry trades. The confirmation lag is the
+    whole point rather than a cost — a swing high nobody could see yet is not a
+    level anybody could have been watching for a break of.
+    """
+    out: list[float | None] = []
+    detector = PivotDetector(strength=strength)
+    latest: float | None = None
+    for bar in bars:
+        for pivot in detector.update(bar):
+            if pivot.kind is PivotKind.HIGH:
+                latest = pivot.price
+        out.append(latest)
     return out
 
 
@@ -195,4 +219,5 @@ def load(symbol: str, cache: BarCache,
         monthly_cpr=levels_by_period(monthly, MONTHLY),
         smas=rolling_smas(bars, sma_periods),
         swing_lows=confirmed_swing_lows(bars, swing_strength),
+        swing_highs=confirmed_swing_highs(bars, swing_strength),
     )
