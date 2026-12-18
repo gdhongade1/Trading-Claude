@@ -28,6 +28,17 @@ from app.session import DAILY, HOURLY, MONTHLY, WEEKLY
 SUNDAY = date(2026, 12, 20)
 
 
+def board(board_id: str = HOURLY):
+    """The NSE board for an interval.
+
+    `runner.run` takes a Board rather than a bare string since forex arrived:
+    the forex board reads 60m too, so one string could no longer be both the
+    board's identity and the bars it reads.
+    """
+    from app import boards
+    return boards.get(board_id)
+
+
 class FakeCache:
     """Hand-built bars, and a count of how often each read was served."""
 
@@ -101,7 +112,7 @@ def test_a_closed_scanner_never_sees_the_forming_bar():
     out = ScanRun(timeframe=HOURLY, fired_at=now)
     reader = TickReader(cache)
     runner._scan_symbol(out, "TEST", reader, (closed, atc),
-                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, HOURLY, now, (3,))
+                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, board(HOURLY), now, (3,))
 
     fired = {h.scanner_id for h in out.hits}
     assert "a" in fired, "the forming bar at 500 clears a 3-bar SMA"
@@ -115,7 +126,7 @@ def test_each_mode_reports_its_own_bar():
 
     out = ScanRun(timeframe=HOURLY, fired_at=now)
     runner._scan_symbol(out, "TEST", TickReader(cache), (),
-                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, HOURLY, now, ())
+                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, board(HOURLY), now, ())
 
     assert out.bar_labels["closed"] == "2026-12-18 12:15 (closed)"
     assert out.bar_labels["about_to_close"] == "2026-12-18 13:15 (forming)"
@@ -150,7 +161,7 @@ def test_the_reader_is_a_drop_in_for_the_cache():
 
 def test_a_weekend_tick_does_not_scan():
     cache = _cache(_hourly_day(FRIDAY, [100] * 5), _daily(10, 100.0))
-    out = runner.run(HOURLY, cache, ["TEST"], at(SUNDAY, 11, 10),
+    out = runner.run(board(HOURLY), cache, ["TEST"], at(SUNDAY, 11, 10),
                      fetch_live=False)
     assert out.status == NOT_TRADING_DAY
     assert out.hits == [] and out.scanned == 0
@@ -161,7 +172,7 @@ def test_a_tick_with_no_bar_for_today_records_no_new_data():
     """A holiday, or a provider outage. Either way the honest answer is 'no
     data', not the last session's board under this tick's timestamp."""
     cache = _cache(_hourly_day(MONDAY, [100] * 5), _daily(10, 100.0))
-    out = runner.run(HOURLY, cache, ["TEST"], at(FRIDAY, 11, 10),
+    out = runner.run(board(HOURLY), cache, ["TEST"], at(FRIDAY, 11, 10),
                      fetch_live=False)
     assert out.status == NO_NEW_DATA
     assert out.hits == []
@@ -170,15 +181,33 @@ def test_a_tick_with_no_bar_for_today_records_no_new_data():
 
 def test_a_symbol_with_no_bars_at_all_is_an_error_not_an_empty_board():
     cache = FakeCache({})
-    out = runner.run(HOURLY, cache, ["TEST"], at(FRIDAY, 11, 10),
+    out = runner.run(board(HOURLY), cache, ["TEST"], at(FRIDAY, 11, 10),
                      fetch_live=False)
     assert out.status == "error" and "no 60m bars" in out.note
 
 
-def test_an_unknown_timeframe_does_not_silently_produce_an_empty_board():
-    out = runner.run("5m", FakeCache({}), ["TEST"], at(FRIDAY, 11, 10),
+def test_a_board_with_no_scanners_does_not_silently_come_back_empty():
+    """An empty board and a board nobody registered scanners for look identical
+    on screen. The second is a configuration error and says so."""
+    from app.boards import Board
+    from llreclaim.bars import NSE
+
+    nowhere = Board("5m", NSE, "5m", "fno")
+    out = runner.run(nowhere, FakeCache({}), ["TEST"], at(FRIDAY, 11, 10),
                      fetch_live=False)
-    assert out.status == "error" and "no scanners" in out.note
+    assert out.status == "error"
+    assert "no scanners" in out.note
+
+
+def test_an_unknown_board_id_names_the_ones_that_exist():
+    """The lookup refuses rather than inventing a board. `run` can only be
+    reached through a Board, so a typo must fail here, where it can say what
+    was meant."""
+    from app import boards
+
+    with pytest.raises(KeyError, match="no board"):
+        boards.get("hourly")        # a LABEL, not a board id
+    assert boards.get(HOURLY).interval == HOURLY
 
 
 # --- staleness is judged by period, not by date ------------------------------- #
@@ -189,7 +218,7 @@ def test_a_weekly_bar_stamped_monday_is_current_on_friday():
     daily = _daily(250, 100.0)
     cache = FakeCache({("TEST", WEEKLY): [bar(MONDAY, 9, 15, close=100.0)],
                        ("TEST", DAILY): daily})
-    out = runner.run(WEEKLY, cache, ["TEST"], at(FRIDAY, 12, 0),
+    out = runner.run(board(WEEKLY), cache, ["TEST"], at(FRIDAY, 12, 0),
                      fetch_live=False)
     # No weekly scanners registered yet, so this asserts the staleness check
     # rather than a board.
@@ -255,7 +284,7 @@ def test_a_hole_behind_today_is_warned_about_not_hidden(monkeypatch):
     # A 3-bar average, because a 15-bar fixture cannot produce the board's real
     # 200 and this test is about the HOLE, not about depth. Left at the default
     # it would also warn that TEST is too young, which is true and not the point.
-    out = runner.run(HOURLY, cache, ["TEST"], at(FRIDAY, 13, 45),
+    out = runner.run(board(HOURLY), cache, ["TEST"], at(FRIDAY, 13, 45),
                      sma_periods=(3,))
 
     assert out.status == OK, f"the overlay supplies today: {out.note}"
@@ -268,7 +297,7 @@ def test_a_complete_history_warns_about_nothing():
     bars = (_hourly_day(date(2026, 12, 16), [100] * 5)
             + _hourly_day(date(2026, 12, 17), [100] * 5)
             + _hourly_day(FRIDAY, [100] * 5))
-    out = runner.run(HOURLY, _cache(bars, _daily(10, 100.0)), ["TEST"],
+    out = runner.run(board(HOURLY), _cache(bars, _daily(10, 100.0)), ["TEST"],
                      at(FRIDAY, 13, 45), fetch_live=False, sma_periods=(3,))
     assert out.warnings == []
 
@@ -280,7 +309,7 @@ def test_a_symbol_too_young_for_the_deepest_average_is_named():
     indistinguishable in the output from "tested, no setup". So it is said.
     """
     bars = _hourly_day(FRIDAY, [100] * 5)
-    out = runner.run(HOURLY, _cache(bars, _daily(10, 100.0)), ["TEST"],
+    out = runner.run(board(HOURLY), _cache(bars, _daily(10, 100.0)), ["TEST"],
                      at(FRIDAY, 13, 45), fetch_live=False,
                      sma_periods=(3, 200))
 
@@ -522,7 +551,7 @@ def test_an_hourly_dow_list_says_when_it_is_empty_by_construction():
     """
     daily = _daily(40, 100.0, end=date(2026, 12, 17))      # stops yesterday
     hourly = _hourly_day(FRIDAY, [100] * 5)                # today
-    out = runner.run(HOURLY, _cache(hourly, daily), ["TEST"],
+    out = runner.run(board(HOURLY), _cache(hourly, daily), ["TEST"],
                      at(FRIDAY, 13, 45), fetch_live=False, sma_periods=(3,))
 
     assert out.status == OK
@@ -531,7 +560,7 @@ def test_an_hourly_dow_list_says_when_it_is_empty_by_construction():
 
 def test_a_daily_series_that_reaches_today_warns_about_no_such_thing():
     hourly = _hourly_day(FRIDAY, [100] * 5)
-    out = runner.run(HOURLY, _cache(hourly, _daily(40, 100.0, end=FRIDAY)),
+    out = runner.run(board(HOURLY), _cache(hourly, _daily(40, 100.0, end=FRIDAY)),
                      ["TEST"], at(FRIDAY, 13, 45), fetch_live=False,
                      sma_periods=(3,))
     assert not any("empty by construction" in w for w in out.warnings), \

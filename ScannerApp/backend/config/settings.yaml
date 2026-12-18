@@ -84,3 +84,34 @@ store:
   # Scan history is what lets the UI say "this name has been listed three days
   # running". Pruned so the file cannot grow without bound.
   keep_days: 180
+
+# The second market.
+#
+# Forex trades 24x5, which is why this board exists before it is needed: the NSE
+# boards cannot prove the scheduler fires on its own until the market reopens,
+# and forex can prove it tonight. Everything about the board is identical at 5m
+# and 60m, so the test exercises the schedule rather than a second code path.
+#
+# The session model is NOT NSE's. Under NSE rules a bar stamped 17:00 gets an
+# end of 15:30 - earlier than the bar's own start - so every evening bar reads
+# complete while still accumulating, and `cache.merge` writes it. See
+# `llreclaim/bars.py::Market`; the forex cache writer is constructed with
+# market=FOREX, which is the whole reason that model was added.
+forex:
+  enabled: true
+  # 5m while the schedule is being proven; 60m is the one you will trade.
+  interval: "5m"
+  # Five pairs. Gold was asked for and dropped: XAUUSD=X and XAU=X both 404 on
+  # this provider, and the nearest substitute (GC=F, COMEX futures) is a
+  # different instrument with a daily 17:00-18:00 ET maintenance break - a
+  # second session shape for one symbol. These five are all continuous Mon-Fri.
+  symbols: ["EURUSD=X", "USDJPY=X", "USDCHF=X", "USDCAD=X", "GBPUSD=X"]
+  # Cron cadence in minutes. Match it to the interval: a board that fires more
+  # often than its candle closes just re-reads the same bar.
+  every_minutes: 5
+  # Its own cache root. The shared NSE cache is read by three other projects
+  # without asking what is in it, and a currency pair has no sector, no rupee
+  # turnover and no 15:30 close. Not under LLReclaim/data/ because forex history
+  # is re-fetchable - the provider serves 730 days of 60m - whereas the NSE
+  # intraday window is 60 days and is why that cache has a backup script.
+  cache_path: data/forex

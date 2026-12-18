@@ -22,7 +22,7 @@ ScannerApp/
       settle.py     post-close refresh of the shared cache
       schedule.py   APScheduler, IST, market days only
       main.py       FastAPI assembly
-    tests/          229 fast + 11 parity
+    tests/          249 fast + 11 parity
   frontend/         Vite + React + TypeScript
 ```
 
@@ -108,9 +108,15 @@ IST, market days only. Configured in `backend/config/settings.yaml`.
 | hourly | 10:10, 11:10, 12:10, 13:10, 14:10, 15:05 | the previous hour | the current hour |
 | daily | 15:00 | yesterday | today |
 | weekly | Friday 12:00 | last week | this week |
+| forex | every `forex.every_minutes`, Mon-Sat | the previous candle | — |
 
 A tick on a holiday finds no bar for the current period and is recorded as
 `no_new_data`. It does **not** scan the last session and present it as today's.
+
+The forex board fires on an interval cadence rather than clock times, because it
+has no session to fire relative to. `mon-sat` because the forex week runs to
+17:00 New York on Friday, which is 03:30 Saturday in IST; a Saturday tick after
+that finds no new bars and records `no_new_data`.
 
 ### A gap behind today is warned about, not hidden
 
@@ -267,7 +273,7 @@ rather than presenting an older board under the current time.
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 229, no network, frozen clock
+python3 -m pytest -q                 # 249, no network, frozen clock
 python3 -m pytest -m parity -q       # 11, against the real cache (~37s)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -275,7 +281,7 @@ cd ../frontend && npm run build      # typecheck + bundle
 # touched by this work: the forming-bar guard in bars.py + cache.py
 cd ../../CPR         && python3 -m pytest tests/ backtest/tests/ -q   # 134 (+27 cache names)
 cd ../DowBreakout    && python3 -m pytest tests/ -q                   # 69 (+10 the short mirror)
-cd ../LLReclaim      && python3 -m pytest tests/ -q                   # 531 (+28 forming-bar guard)
+cd ../LLReclaim      && python3 -m pytest tests/ -q                   # 541 (+28 forming-bar guard, +10 markets)
 ```
 
 ### What the tests actually assert
@@ -367,8 +373,8 @@ visible instead of silent.
 
 ## What is built
 
-All three boards are in — **35 scanners**: ten hourly, ten daily, eleven weekly,
-and four Dow reversals split across the hourly and daily boards.
+**37 scanners** across four boards: ten hourly, ten daily, eleven weekly, four
+Dow reversals split across the hourly and daily boards, and two on forex.
 
 **The hourly board: ten scanners**, plus the two Dow entries below.
 
@@ -611,6 +617,106 @@ Only the long side is backtested, and only as a complete strategy with stops and
 sizing — `DowBreakout/README.md`: +0.514 R in the first half of the data, +0.008
 in the second, needing a wide stop. The short side is a structural mirror with no
 measurement behind it at all.
+
+## The forex board: a second market
+
+Five pairs — EURUSD, USDJPY, USDCHF, USDCAD, GBPUSD — and two scanners,
+`fx_bull_full` and `fx_bear_full`: the candle closed beyond every CPR and every
+SMA, in each direction. Nothing else was asked for, and a board full of untested
+lists is worse than a small one.
+
+**Gold was asked for and dropped.** `XAUUSD=X` and `XAU=X` both 404 on this
+provider. The nearest substitute is `GC=F`, COMEX futures rather than spot, and
+it has a daily 17:00–18:00 ET maintenance break — hour 17 is simply missing from
+its data. That is a second session shape for one symbol. The five remaining pairs
+are all continuous Mon–Fri, so the market model gained exactly one entry.
+
+### Why this needed a change to the lowest layer
+
+`llreclaim/bars.py` had exactly one session, hardcoded to 09:15–15:30, and
+`bar_end` **clips every intraday bar to the close**. Measured before the fix:
+
+```
+bar 17:00 -> bar_end 2026-12-18 15:30  complete_now=True
+bar 22:30 -> bar_end 2026-12-18 15:30  complete_now=True
+```
+
+An end *earlier than the bar's own start*. For a 24-hour instrument that means
+every evening bar reads complete while it is still accumulating — the precise
+failure this app exists to prevent — and since that module also holds the
+forming-bar guard, `cache.merge` would have written them.
+
+So `Market` carries the session, and `session_end`, `bar_end`,
+`bar_is_complete` and `drop_forming` all take `market: Market = NSE`. **The
+default is the whole safety argument**: every existing caller is untouched, and a
+test pins it, because CPR, DowBreakout and the three NSE boards all rest on that
+arithmetic. Their suites moved by zero tests — 134, 69 and 229.
+
+For a continuous market the arithmetic is *simpler*, not harder: intraday
+`bar_end = ts + span`, no clip. A mid-session halt needs no special case either,
+since it shows up as a missing stamp rather than a wrong end.
+
+### Boards, because two of them read 60m
+
+Until forex, `timeframe` was both a board's identity and the bars it reads —
+`"60m"` meant "the hourly board" and "sixty-minute bars" interchangeably. The
+forex board reads 60m in production, so those split into `Board(id, market,
+interval, universe)`. The three NSE ids stay as they are, because they are
+already written into `scan_run` rows, the `?timeframe=` parameter and the
+frontend tabs; renaming them would cost a store migration to buy nothing.
+
+### Its own cache, and no live store
+
+Forex bars live at `backend/data/forex/`, read through CPR's `BarCache` and
+written through LLReclaim's with `market=FOREX`. Both reused, neither
+reimplemented.
+
+Separate from `LLReclaim/data/bars/` because three other projects read that
+without asking what is in it, and a currency pair has no sector, no rupee
+turnover and no 15:30 close. Under ScannerApp rather than LLReclaim because
+forex history is re-fetchable — the provider serves 730 days of 60m — whereas the
+NSE intraday window is 60 days and is the reason that cache has a backup script.
+
+The forex board does **not** use the live store. That store exists because the
+shared NSE cache must hold only settled bars; the forex cache is this app's own
+and its writer already refuses a forming bar under the right market's rules. One
+mechanism instead of two, for the market that actually needs it.
+
+`EURUSD=X` needs no filename mangling (`=` is safe and CPR substitutes only `&`
+and `/`), and the fetcher already refused to suffix it — `is_native_ticker` keys
+on the `=`, so `EURUSD=X.NS` was never a risk. Both are pinned by test anyway.
+
+### What it was built for
+
+The scheduler had never fired a tick by itself. Every run in `scan_run` was
+triggered by hand, and the NSE boards could not prove otherwise until the market
+reopened. Forex trades 24×5, so it could prove it the same evening — and did:
+
+```
+20:20:00 Running job "forex 5m every 5m" (scheduled at 2026-12-18 20:20:00+05:30)
+20:20:01 forex 5m: 5/5 pairs, 42060 bars on disk
+20:20:01 forex tick: 5 scanned, 0 hits, 10 cache reads
+20:20:01 forex run 7: ok, 0 hits
+20:20:01 Job ... executed successfully, next run at: 2026-12-18 20:25:00 IST
+```
+
+The guard works on live data too. Fetched at 20:17 with the clock mid-candle:
+the 20:10 five-minute bar written, the forming 20:15 one **held back**, and
+today's daily bar held back as well — under FX rules it runs to midnight, not to
+15:30. Weekly and monthly read forming, correctly.
+
+One hit was verified by hand, the same way BEL was on the weekly board: EURUSD
+closed 1.06792 against a daily BC of 1.06795 — through it by 0.003%, matching the
+reported distance — below the weekly BC (1.08555), the monthly BC (1.10080) and
+all three averages, with the barrier correctly the *lowest* level undercut.
+
+### A known limitation, stated rather than engineered around
+
+`Bar.session` converts to IST, so forex bars between 00:00 and 03:30 IST carry
+the *next* day's session. A tick in that window sees a session one day ahead.
+Fixing it properly means a per-market `Bar.session`, which ripples through four
+projects; the 60m production board never fires then, and the 5m test board only
+does if left running overnight.
 
 ## Out of scope
 

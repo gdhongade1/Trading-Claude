@@ -37,6 +37,7 @@ from apscheduler.triggers.cron import CronTrigger
 from . import settle
 from .config import Settings
 from .service import Service
+from .boards import FOREX_BOARD
 from .session import CLOSE, DAILY, HOURLY, IST, OPEN, WEEKLY, is_trading_day
 
 log = logging.getLogger("schedule")
@@ -110,6 +111,24 @@ def build(service: Service, settings: Settings) -> BackgroundScheduler:
                       args=[settings],
                       id=f"settle-{t.hour:02d}{t.minute:02d}",
                       name=f"settle {t:%H:%M}")
+
+    # Forex: an interval cadence rather than clock times, because the board
+    # has no session to fire relative to. `mon-sat` because the forex week runs
+    # to 17:00 New York on Friday, which is 03:30 Saturday in IST; a Saturday
+    # tick after that finds no new bars and records `no_new_data`, which is the
+    # answer the runner already gives honestly.
+    fx = settings.forex
+    if fx.active:
+        every = max(1, int(fx.every_minutes))
+        sched.add_job(_fire, CronTrigger(day_of_week="mon-sat",
+                                         minute=f"*/{every}" if every < 60
+                                         else "0",
+                                         hour="*" if every < 60
+                                         else f"*/{every // 60}",
+                                         timezone=IST),
+                      args=[service, FOREX_BOARD],
+                      id=f"forex-{every}m",
+                      name=f"forex {fx.interval} every {every}m")
 
     day = DOW[s.weekly_day]
     for t in s.weekly:

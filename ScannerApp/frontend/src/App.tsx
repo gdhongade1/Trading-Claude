@@ -22,7 +22,10 @@ import type { Board, ScannerPanel, Timeframe } from "./api";
 import { fetchBoard, runNow } from "./api";
 import { HistoryPanel } from "./History";
 
-const TIMEFRAMES: Timeframe[] = ["hourly", "daily", "weekly"];
+// "forex" is a board, not an interval. Its bars are 5m while the schedule is
+// being proven and 60m in production, so naming the tab after either would be
+// wrong half the time - the board states its own bar below the tabs.
+const TIMEFRAMES: Timeframe[] = ["hourly", "daily", "weekly", "forex"];
 
 // Scheduled ticks are five minutes apart at the closest, so polling once a
 // minute is plenty to pick one up without hammering a scan that takes 30s.

@@ -46,6 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+from .boards import FOREX_BOARD
 from .session import DAILY, HOURLY, MONTHLY, WEEKLY
 
 
@@ -806,7 +807,38 @@ DOW_SCANNERS: tuple[Scanner, ...] = (
         dow=True),
 )
 
-SCANNERS = SCANNERS + DAILY_SCANNERS + WEEKLY_SCANNERS + DOW_SCANNERS
+# --- the forex board --------------------------------------------------------- #
+#
+# Two scanners, not twenty. The request was specific: the only forex list wanted
+# is "the candle closed beyond every CPR and every SMA", in both directions.
+# Nothing is mirrored into bands, coils or Dow reversals, because none of those
+# were asked for and a board full of untested lists is worse than a small one.
+#
+# No ABOUT_TO_CLOSE pair either. On the NSE boards that mode exists because the
+# schedule fires five minutes before the candle closes; the forex board fires on
+# a cadence matched to its own interval and reads the completed bar.
+#
+# The scanners themselves need no new condition code at all — this is the same
+# `above_cprs` + `above_smas` shape as `h_bull_full`. What forex needed was the
+# market model underneath, not a new kind of test.
+FOREX_SCANNERS: tuple[Scanner, ...] = (
+    Scanner(
+        id="fx_bull_full",
+        timeframe=FOREX_BOARD, side=Side.LONG, group=G_FULL,
+        label="Close above daily, weekly and monthly CPR and above "
+              "20/50/200 SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK),
+
+    Scanner(
+        id="fx_bear_full",
+        timeframe=FOREX_BOARD, side=Side.SHORT, group=G_FULL,
+        label="Close below daily, weekly and monthly CPR and below "
+              "20/50/200 SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK),
+)
+
+SCANNERS = (SCANNERS + DAILY_SCANNERS + WEEKLY_SCANNERS + DOW_SCANNERS
+            + FOREX_SCANNERS)
 
 BY_ID = {s.id: s for s in SCANNERS}
 

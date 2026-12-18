@@ -582,7 +582,8 @@ def test_scanner_ids_are_unique_across_both_boards():
 
 def test_every_scanner_id_is_prefixed_by_its_timeframe():
     """So a hit's scanner_id says which board it came from without a lookup."""
-    prefixes = {HOURLY: "h_", DAILY: "d_", WEEKLY: "w_"}
+    from app.boards import FOREX_BOARD
+    prefixes = {HOURLY: "h_", DAILY: "d_", WEEKLY: "w_", FOREX_BOARD: "fx_"}
     for s in SCANNERS:
         assert s.id.startswith(prefixes[s.timeframe]), s.id
 

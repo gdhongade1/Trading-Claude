@@ -82,8 +82,10 @@ def settled(world) -> date:
 @pytest.fixture(scope="module")
 def app_hits(world, settled) -> dict[str, set[str]]:
     cache, symbols = world
-    out = runner.run(HOURLY, cache, symbols, session_end(settled) +
-                     timedelta(minutes=1), fetch_live=False)
+    from app import boards
+    out = runner.run(boards.get(HOURLY), cache, symbols,
+                     session_end(settled) + timedelta(minutes=1),
+                     fetch_live=False)
     assert out.status == "ok", out.note
     return {sid: {h.symbol for h in hits}
             for sid, hits in out.by_scanner().items()}

@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..bars import IST, OHLCV, bar_is_complete
+from ..bars import IST, NSE, OHLCV, Market, bar_is_complete
 from ..logging_setup import get_logger
 from ..paths import ensure_dir
 
@@ -122,8 +122,14 @@ def _rescale(df: pd.DataFrame, ratio: float) -> pd.DataFrame:
 class BarCache:
     """Append-only (by timestamp) storage for OHLCV bars, one file per symbol."""
 
-    def __init__(self, root: str | Path = "data/bars") -> None:
+    def __init__(self, root: str | Path = "data/bars",
+                 market: Market = NSE) -> None:
         self.root = ensure_dir(root)
+        # A cache root holds ONE asset class, so the market belongs to the
+        # instance rather than being looked up per symbol. It decides when a
+        # bar's period has closed, and getting that wrong for a 24-hour
+        # instrument writes forming candles to disk — see `Market`.
+        self.market = market
 
     # ---------------------------------------------------------------- paths
 
@@ -219,8 +225,7 @@ class BarCache:
 
     # ---------------------------------------------------------------- write
 
-    @staticmethod
-    def _settled(symbol: str, interval: str, fresh: pd.DataFrame,
+    def _settled(self, symbol: str, interval: str, fresh: pd.DataFrame,
                  now: datetime | None = None) -> pd.DataFrame:
         """`fresh` without any trailing rows whose period has not closed.
 
@@ -233,7 +238,7 @@ class BarCache:
             return fresh
         keep = len(fresh)
         while keep and not bar_is_complete(fresh.index[keep - 1].to_pydatetime(),
-                                           interval, now):
+                                           interval, now, self.market):
             keep -= 1
         if keep == len(fresh):
             return fresh

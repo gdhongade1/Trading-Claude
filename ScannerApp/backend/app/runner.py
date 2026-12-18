@@ -30,14 +30,14 @@ from datetime import date, datetime
 from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
 from cprscan.derive import DERIVABLE, resample  # noqa: E402  - needs bootstrap
 
-from . import levels, live, registry
+from . import forex, levels, live, registry
 from .registry import Hit, Mode
 from .session import (DAILY, HOURLY, MONTHLY, WEEKLY, covers, is_trading_day,
                       previous_trading_day, sessions_between)
 
 log = logging.getLogger("runner")
 
-# Which intervals each timeframe needs TODAY'S bars for. Weekly and monthly are
+# Which intervals each board needs TODAY'S bars for. Weekly and monthly are
 # resampled from the daily series, so fetching 1d covers them — and fetching
 # `1wk` would be worse than redundant, since the provider's own weekly bar is
 # not built the way every other weekly bar in this app is.
@@ -46,6 +46,20 @@ NEEDS = {
     DAILY: (DAILY,),
     WEEKLY: (DAILY,),
 }
+
+
+def needs(board) -> tuple[str, ...]:
+    """Intervals to refresh for `board`.
+
+    Keyed off the board's INTERVAL rather than its id, because the forex board
+    reads 60m too and would otherwise fall through to the default. Its own
+    interval plus the daily series the CPRs come from is the same shape the
+    hourly board has.
+    """
+    if board.is_forex:
+        wanted = (board.interval, DAILY)
+        return tuple(dict.fromkeys(wanted))
+    return NEEDS.get(board.interval, (board.interval,))
 
 OK = "ok"
 NO_NEW_DATA = "no_new_data"
@@ -184,7 +198,7 @@ def settled_gap(cache, symbols: list[str], interval: str, today: date,
 
 
 def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
-                 modes: set, timeframe: str, now: datetime,
+                 modes: set, board, now: datetime,
                  periods: tuple[int, ...],
                  dow_sides: tuple[str, ...] = ()) -> None:
     """Build one view per mode and test every scanner against its own mode.
@@ -197,8 +211,9 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
     # and does not depend on which bar is being read.
     dow = levels.dow_structure(reader, symbol, dow_sides)
     views: dict[Mode, levels.SymbolView | None] = {
-        mode: levels.build(symbol, reader, timeframe, now,
-                           sma_periods=periods, forming=mode.forming, dow=dow)
+        mode: levels.build(symbol, reader, board.interval, now,
+                           sma_periods=periods, forming=mode.forming, dow=dow,
+                           market=board.market)
         for mode in modes
     }
     built = [v for v in views.values() if v is not None]
@@ -223,14 +238,30 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
             out.bar_labels[mode.value] = view.choice.label
 
 
-def _fetch_today(out: ScanRun, symbols: list[str],
+def _fetch_today(out: ScanRun, board, symbols: list[str],
                  intervals: tuple[str, ...]) -> None:
-    """Pull today's bars into the live store. A failure is noted, never raised.
+    """Bring today's bars in. A failure is noted, never raised.
 
     The settled cache is still there, so a failed fetch degrades the tick to
     "yesterday's close" rather than breaking it — and `covers()` downstream is
     what notices that and refuses to call the result today's board.
+
+    Forex goes through `forex.fetch`, which merges into the forex cache behind
+    the forming-bar guard, rather than through the live store. The live store
+    exists because the SHARED NSE cache must hold only settled bars and three
+    other projects read it; the forex cache is this app's own, and its writer
+    already refuses a forming bar under the right market's rules. One mechanism
+    instead of two, for the market that actually needs it.
     """
+    if board.is_forex:
+        for rep in forex.fetch(intervals):
+            if not rep.ok:
+                log.warning("forex %s: %s", rep.interval,
+                            rep.error or "nothing returned")
+            out.note = (out.note +
+                        f" {rep.interval}:{rep.got}/{rep.asked}").strip()
+        return
+
     for interval in intervals:
         rep = live.fetch(symbols, interval)
         if not rep.ok:
@@ -239,52 +270,62 @@ def _fetch_today(out: ScanRun, symbols: list[str],
         out.note = (out.note + f" {interval}:{rep.got}/{rep.asked}").strip()
 
 
-def run(timeframe: str, cache, symbols: list[str], now: datetime, *,
+def run(board, cache, symbols: list[str], now: datetime, *,
         fetch_live: bool = True, sma_periods: tuple[int, ...] | None = None
         ) -> ScanRun:
-    """Fire every scanner for `timeframe`. Never raises."""
-    out = ScanRun(timeframe=timeframe, fired_at=now)
-    scanners = registry.for_timeframe(timeframe)
+    """Fire every scanner on `board`. Never raises.
+
+    `board` carries the market whose session decides when a bar has closed, the
+    interval to read, and the id everything downstream keys on. Those used to be
+    one string; the forex board reads 60m like the hourly one, so they split.
+    """
+    out = ScanRun(timeframe=board.id, fired_at=now)
+    scanners = registry.for_timeframe(board.id)
     if not scanners:
         out.status = ERROR
-        out.note = f"no scanners registered for {timeframe}"
+        out.note = f"no scanners registered for {board.id}"
         return out
 
-    if not is_trading_day(now.date()):
+    if not is_trading_day(now.date(), board.market):
         out.status = NOT_TRADING_DAY
-        out.note = f"{now:%A} is not a trading day"
+        out.note = f"{now:%A} is not a trading day for {board.market.name}"
         return out
 
-    # Only fetch what some scanner on this timeframe actually reads.
-    wanted = NEEDS.get(timeframe, (timeframe,))
+    # Only fetch what some scanner on this board actually reads.
+    wanted = needs(board)
     if fetch_live:
-        _fetch_today(out, symbols, wanted)
+        _fetch_today(out, board, symbols, wanted)
 
-    reader = TickReader(cache, live_intervals=wanted if fetch_live else ())
+    reader = TickReader(cache, live_intervals=(
+        () if (fetch_live is False or board.is_forex) else wanted))
 
-    newest = newest_session(reader, symbols, timeframe)
+    newest = newest_session(reader, symbols, board.interval)
     if newest is None:
         out.status = ERROR
-        out.note = f"no {timeframe} bars for any of {len(symbols)} symbols"
+        out.note = (f"no {board.interval} bars for any of "
+                    f"{len(symbols)} symbols")
         return out
-    if not covers(newest, timeframe, now.date()):
+    if not covers(newest, board.interval, now.date()):
         # Nothing for the current period. A holiday, or the provider is behind.
         # Either way the honest answer is "no data", not the last session's
         # board with this tick's timestamp on it.
         out.status = NO_NEW_DATA
-        out.note = f"newest {timeframe} bar is {newest}, not {now.date()}"
+        out.note = (f"newest {board.interval} bar is {newest}, "
+                    f"not {now.date()}")
         return out
 
     # The settled history behind today. A gap here does not stop the scan, but
     # every average computed over it spans the wrong window.
-    basis, settled, behind = settled_gap(cache, symbols, timeframe, now.date())
+    basis, settled, behind = settled_gap(cache, symbols, board.interval,
+                                         now.date())
     if behind > 0:
-        of = basis if basis == timeframe else f"{basis} (which {timeframe} derives from)"
+        of = (basis if basis == board.interval
+              else f"{basis} (which {board.interval} derives from)")
         out.warnings.append(
             f"settled {of} history ends {settled}, {behind} trading "
             f"day(s) behind - averages span a gap. Run the EOD fetch.")
 
-    periods = sma_periods or registry.sma_periods_for(timeframe)
+    periods = sma_periods or registry.sma_periods_for(board.id)
     modes = {s.mode for s in scanners}
     # Only pay for the Dow pivot pass if some scanner on this board asks, and
     # only for the sides that do: each side is its own walk over the daily bars.
@@ -303,13 +344,13 @@ def run(timeframe: str, cache, symbols: list[str], now: datetime, *,
                 f"so nothing is armed for it. Run the EOD fetch.")
 
     for symbol in symbols:
-        _scan_symbol(out, symbol, reader, scanners, modes, timeframe, now,
+        _scan_symbol(out, symbol, reader, scanners, modes, board, now,
                      periods, dow_sides)
 
     _warn_about_the_universe(out, len(symbols), periods)
 
     log.info("%s tick: %d scanned, %d hits, %d cache reads",
-             timeframe, out.scanned, len(out.hits), reader.reads)
+             board.id, out.scanned, len(out.hits), reader.reads)
     return out
 
 

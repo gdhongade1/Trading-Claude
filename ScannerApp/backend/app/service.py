@@ -18,14 +18,15 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 
-from . import config, live, registry, runner
+from . import boards, config, forex, live, registry, runner
+from .boards import FOREX_BOARD
 from .runner import ScanRun
 from .session import DAILY, HOURLY, IST, WEEKLY
 from .store import RunRow, Store
 
 log = logging.getLogger("service")
 
-TIMEFRAMES = (HOURLY, DAILY, WEEKLY)
+TIMEFRAMES = (HOURLY, DAILY, WEEKLY, FOREX_BOARD)
 
 # A second request for the same timeframe within this window gets the first
 # one's result. Comfortably shorter than the gap between scheduled ticks, and
@@ -33,13 +34,19 @@ TIMEFRAMES = (HOURLY, DAILY, WEEKLY)
 # rather than duplicating it.
 DEDUPE_SECONDS = 45
 
-# What the UI and the schedule call each timeframe, vs the cache interval.
-NAMES = {"hourly": HOURLY, "daily": DAILY, "weekly": WEEKLY}
+# What the UI and the schedule call each board, vs the board's id. Forex is the
+# one board whose id is already a name: its interval is configurable (5m while
+# the schedule is being proven, 60m in production), so naming it after one would
+# be wrong by the time the setting changed.
+NAMES = {"hourly": HOURLY, "daily": DAILY, "weekly": WEEKLY,
+         "forex": FOREX_BOARD}
 LABELS = {v: k for k, v in NAMES.items()}
 
 
 def interval_of(name: str) -> str:
-    """Accept either 'hourly' or '60m'. The UI speaks the former."""
+    """Board id from either name. Accepts 'hourly' or '60m'; the UI says the
+    former. Despite the name this returns a BOARD ID, which for the three NSE
+    boards happens to equal their interval and for forex does not."""
     key = (name or "").strip().lower()
     if key in NAMES:
         return NAMES[key]
@@ -88,11 +95,26 @@ class Service:
             self._symbols = config.universe()
         return self._symbols
 
+    def board_of(self, board_id: str):
+        return boards.get(board_id, self.settings.forex.interval)
+
+    def _inputs(self, board) -> tuple[object, list[str]]:
+        """(cache, symbols) for a board.
+
+        Forex reads a different cache over a different universe. Resolving it
+        here keeps `runner.run` ignorant of which market it is scanning beyond
+        the session arithmetic the board carries.
+        """
+        if board.is_forex:
+            return forex.reader(), forex.symbols()
+        return self.cache, self.symbols
+
     # --- the tick ---------------------------------------------------------- #
 
     def tick(self, timeframe: str, now: datetime | None = None, *,
              fetch_live: bool = True) -> TickResult:
         interval = interval_of(timeframe)
+        board = self.board_of(interval)
         now = now or datetime.now(IST)
 
         with self._lock:
@@ -107,7 +129,8 @@ class Service:
                          recent.run_id)
                 return recent
 
-            run = runner.run(interval, self.cache, self.symbols, now,
+            cache, symbols = self._inputs(board)
+            run = runner.run(board, cache, symbols, now,
                              fetch_live=fetch_live,
                              sma_periods=self.settings.sma_periods)
             run_id = self.store.save(run)

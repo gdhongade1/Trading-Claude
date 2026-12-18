@@ -57,6 +57,28 @@ class Settle:
 
 
 @dataclass(frozen=True, slots=True)
+class Forex:
+    """The second market. See boards.py and llreclaim.bars.Market.
+
+    `interval` is settable because production is 60m while the board is first
+    being exercised at 5m — forex trades 24x5, so it is the only board that can
+    prove the scheduler fires on its own without waiting for NSE to reopen.
+    Nothing else differs between the two intervals, which is what makes it a
+    test of the schedule rather than of a second code path.
+    """
+
+    enabled: bool = False
+    interval: str = "60m"
+    symbols: tuple[str, ...] = ()
+    every_minutes: int = 60
+    cache_path: Path = PROJECT_ROOT / "data" / "forex"
+
+    @property
+    def active(self) -> bool:
+        return bool(self.enabled and self.symbols and self.interval)
+
+
+@dataclass(frozen=True, slots=True)
 class Settings:
     cpr: Path
     llreclaim: Path
@@ -70,6 +92,7 @@ class Settings:
     keep_days: int = 180
     schedule: Schedule = field(default_factory=Schedule)
     settle: Settle = field(default_factory=Settle)
+    forex: Forex = field(default_factory=Forex)
 
     def check(self) -> list[str]:
         """Problems that would make the app misbehave, as readable lines."""
@@ -91,6 +114,7 @@ def load(path: Path | None = None) -> Settings:
     sched = raw.get("schedule") or {}
     weekly = sched.get("weekly") or {}
     stl = raw.get("settle") or {}
+    fx = raw.get("forex") or {}
 
     settings = Settings(
         cpr=resolve(paths.get("cpr", "../../CPR")).resolve(),
@@ -116,6 +140,13 @@ def load(path: Path | None = None) -> Settings:
             command=tuple(str(p) for p in (stl.get("command") or ())),
             timeout_seconds=float(stl.get("timeout_seconds", 1800)),
             enabled=bool(stl.get("enabled", True)),
+        ),
+        forex=Forex(
+            enabled=bool(fx.get("enabled", False)),
+            interval=str(fx.get("interval", "60m")),
+            symbols=tuple(str(s) for s in (fx.get("symbols") or ())),
+            every_minutes=int(fx.get("every_minutes", 60)),
+            cache_path=resolve(fx.get("cache_path", "data/forex")),
         ),
     )
 

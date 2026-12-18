@@ -253,3 +253,130 @@ def test_the_guard_defaults_to_the_real_clock(cache):
     stats = cache.merge("RELIANCE", "60m", frame([at(old, 9, 15),
                                                   at(old, 10, 15)]))
     assert stats.added == 2
+
+
+# =========================================================================== #
+# A second market: continuous trading.
+#
+# NSE's clip to 15:30 is right for an exchange that shuts and catastrophic for
+# one that does not. These pin both halves, and above all the DEFAULT, which is
+# what keeps the other three projects' arithmetic exactly where it was.
+# =========================================================================== #
+
+def test_the_default_market_is_nse():
+    """The whole safety argument for this change. Every existing caller passes
+    no market, so if the default ever moves, the NSE arithmetic that CPR,
+    DowBreakout and the scanners rest on moves silently with it."""
+    from llreclaim.bars import NSE, bar_end as be
+
+    for interval in ("60m", "1d", "1wk", "1mo"):
+        ts = at(FRIDAY, 12, 15)
+        assert be(ts, interval) == be(ts, interval, NSE), interval
+    assert session_end(FRIDAY) == session_end(FRIDAY, NSE)
+
+
+def test_an_evening_bar_under_nse_rules_ends_before_it_starts():
+    """Not a hypothetical. This is what `bar_end` returned for forex before the
+    market model existed, and it is why the model had to exist: the bar reads
+    complete the instant it appears, while it is still accumulating."""
+    from llreclaim.bars import NSE
+
+    ts = at(FRIDAY, 17, 0)
+    assert bar_end(ts, "60m", NSE) == at(FRIDAY, 15, 30)
+    assert bar_end(ts, "60m", NSE) < ts, "an end earlier than the bar's own start"
+    assert bar_is_complete(ts, "60m", at(FRIDAY, 17, 1), NSE), \
+        "which is exactly the wrong answer"
+
+
+def test_a_continuous_market_takes_no_clip():
+    from llreclaim.bars import FOREX
+
+    for hour in (11, 17, 22):
+        ts = at(FRIDAY, hour, 0)
+        assert bar_end(ts, "60m", FOREX) == ts + timedelta(hours=1), hour
+
+
+def test_an_evening_forex_bar_is_forming_until_its_hour_is_up():
+    """The measurement that justified the model: at 20:09 IST the 19:30 bar had
+    half an hour left to run."""
+    from llreclaim.bars import FOREX
+
+    ts = at(FRIDAY, 19, 30)
+    assert not bar_is_complete(ts, "60m", at(FRIDAY, 20, 9), FOREX)
+    assert not bar_is_complete(ts, "60m", at(FRIDAY, 20, 29), FOREX)
+    assert bar_is_complete(ts, "60m", at(FRIDAY, 20, 30), FOREX)
+
+
+def test_a_five_minute_forex_bar_completes_on_the_five():
+    """The interval the scheduler is being exercised at tonight."""
+    from llreclaim.bars import FOREX
+
+    ts = at(FRIDAY, 20, 10)
+    assert not bar_is_complete(ts, "5m", at(FRIDAY, 20, 14), FOREX)
+    assert bar_is_complete(ts, "5m", at(FRIDAY, 20, 15), FOREX)
+
+
+def test_a_continuous_daily_bar_runs_to_midnight_not_to_1530():
+    """Conservative by up to the two hours between the Friday forex close and
+    midnight IST. Holding a finished bar back briefly is the safe direction; the
+    other way writes a forming one."""
+    from llreclaim.bars import FOREX
+
+    ts = at(FRIDAY, 0, 0)
+    assert bar_end(ts, "1d", FOREX) == at(date(2026, 12, 19), 0, 0)
+    assert not bar_is_complete(ts, "1d", at(FRIDAY, 23, 59), FOREX)
+
+
+def test_forex_trades_into_saturday_and_nse_does_not():
+    """Forex runs to 17:00 New York Friday, which is 03:30 Saturday in IST."""
+    from llreclaim.bars import FOREX, NSE
+
+    saturday = date(2026, 12, 19)
+    assert FOREX.trades_on(saturday)
+    assert not NSE.trades_on(saturday)
+    for m in (FOREX, NSE):
+        assert m.trades_on(FRIDAY)
+        assert not m.trades_on(date(2026, 12, 20)), "Sunday"
+
+
+# --- the write guard, on a continuous market -------------------------------- #
+
+def test_a_forming_forex_bar_is_not_written(tmp_path):
+    """The guard committed for NSE would have been actively harmful here: under
+    NSE rules every one of these evening bars reads complete."""
+    from llreclaim.bars import FOREX
+
+    fx = BarCache(tmp_path / "forex", market=FOREX)
+    stamps = [at(FRIDAY, 17, 0), at(FRIDAY, 18, 0), at(FRIDAY, 19, 0),
+              at(FRIDAY, 20, 0)]
+    stats = fx.merge("EURUSD=X", "60m", frame(stamps),
+                     now=at(FRIDAY, 20, 30))
+
+    assert stats.total == 3, "the 20:00 bar was still forming at 20:30"
+    kept = fx.read("EURUSD=X", "60m")
+    assert list(kept.index) == stamps[:3]
+
+
+def test_the_same_forex_fetch_an_hour_later_writes_the_lot(tmp_path):
+    from llreclaim.bars import FOREX
+
+    fx = BarCache(tmp_path / "forex", market=FOREX)
+    stamps = [at(FRIDAY, 17, 0), at(FRIDAY, 18, 0), at(FRIDAY, 19, 0),
+              at(FRIDAY, 20, 0)]
+    stats = fx.merge("EURUSD=X", "60m", frame(stamps), now=at(FRIDAY, 21, 0))
+    assert stats.total == 4
+
+
+def test_an_equity_cache_and_a_forex_cache_disagree_on_the_same_bar(tmp_path):
+    """The same stamp, the same instant, two correct answers. That is the whole
+    reason the market is a property of the cache instance."""
+    from llreclaim.bars import FOREX, NSE
+
+    stamps = [at(FRIDAY, 17, 0)]
+    now = at(FRIDAY, 17, 30)
+
+    nse = BarCache(tmp_path / "bars", market=NSE)
+    fx = BarCache(tmp_path / "forex", market=FOREX)
+
+    assert nse.merge("RELIANCE", "60m", frame(stamps), now=now).total == 1
+    assert fx.merge("EURUSD=X", "60m", frame(stamps), now=now).total == 0

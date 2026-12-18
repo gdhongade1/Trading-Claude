@@ -3,6 +3,11 @@
 # machines.
 backend/data/live/
 
+# Forex bars. Re-fetchable: the provider serves 730 days of 60m, unlike the NSE
+# intraday window. Kept out of git for the same reason as the NSE cache - bars
+# are data, not source - but with none of the same urgency to back up.
+backend/data/forex/
+
 # Scan history. Local to each machine; a second laptop builds its own.
 backend/data/*.db
 backend/data/*.db-wal

@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
-from .session import DAILY, MONTHLY, WEEKLY, BarChoice, choose
+from .session import DAILY, MONTHLY, NSE, WEEKLY, BarChoice, Market, choose
 
 from cprscan.indicator import Cpr, cpr_from, last_completed   # noqa: E402
 from dowbreak.structure import Armed, armed_levels             # noqa: E402
@@ -137,8 +137,8 @@ def dow_structure(cache, symbol: str, sides: tuple[str, ...]
 def build(symbol: str, cache, timeframe: str, now, *,
           sma_periods: tuple[int, ...] = (20, 50, 200),
           forming: bool = False,
-          dow: dict[str, dict[date, Armed]] | None = None
-          ) -> SymbolView | None:
+          dow: dict[str, dict[date, Armed]] | None = None,
+          market: Market = NSE) -> SymbolView | None:
     """Everything one scanner needs, or None when the symbol cannot be tested.
 
     `now` is passed in rather than read from the clock so a tick is
@@ -148,7 +148,7 @@ def build(symbol: str, cache, timeframe: str, now, *,
     if not bars:
         return None
 
-    bar, choice = choose(bars, timeframe, now, forming=forming)
+    bar, choice = choose(bars, timeframe, now, forming=forming, market=market)
     if bar is None:
         return None
 

@@ -1,7 +1,7 @@
 // The shapes the backend sends. Kept in one file so a response change breaks
 // the build rather than rendering `undefined` into a watchlist.
 
-export type Timeframe = "hourly" | "daily" | "weekly";
+export type Timeframe = "hourly" | "daily" | "weekly" | "forex";
 
 export interface Row {
   symbol: string;

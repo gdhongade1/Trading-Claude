@@ -60,9 +60,11 @@ from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
 # how that choice is labelled for the UI.
 from llreclaim.bars import (                                  # noqa: E402
     IST,
+    NSE,
     SESSION_CLOSE as CLOSE,
     SESSION_OPEN as OPEN,
     INTRADAY_SPAN as _SPAN,
+    Market,
     bar_end as _bar_end,
     session_end,
 )
@@ -108,8 +110,13 @@ class BarChoice:
         return f"{day:%Y-%m-%d %H:%M} ({state})"
 
 
-def is_trading_day(day: date) -> bool:
-    """Weekdays only.
+def is_trading_day(day: date, market: Market = NSE) -> bool:
+    """Days this market trades at all.
+
+    Weekdays for NSE; forex also trades into Saturday, because its week runs to
+    17:00 New York on Friday, which is 03:30 Saturday in IST. A Saturday tick
+    after that finds no new bars and records `no_new_data`, which is the honest
+    answer the runner already gives.
 
     Holidays are NOT known here, deliberately. A holiday looks exactly like a
     day on which the provider served no new bars, and `runner.py` already has
@@ -118,7 +125,7 @@ def is_trading_day(day: date) -> bool:
     holiday list would add a second thing to maintain and would still be wrong
     the first year it was not updated.
     """
-    return day.weekday() < 5
+    return market.trades_on(day)
 
 
 def previous_trading_day(day: date) -> date:
@@ -165,7 +172,8 @@ def covers(day: date, interval: str, today: date) -> bool:
     raise ValueError(f"covers does not handle interval {interval!r}")
 
 
-def bar_end(ts: datetime, interval: str) -> datetime:
+def bar_end(ts: datetime, interval: str,
+            market: Market = NSE) -> datetime:
     """When the bar stamped `ts` stops accepting trades.
 
     A strict wrapper over `llreclaim.bars.bar_end`, which returns None for an
@@ -181,22 +189,24 @@ def bar_end(ts: datetime, interval: str) -> datetime:
 
     So the arithmetic is shared and only the failure policy differs.
     """
-    end = _bar_end(ts, interval)
+    end = _bar_end(ts, interval, market)
     if end is None:
         raise ValueError(f"bar_end does not handle interval {interval!r}")
     return end
 
 
-def bar_is_complete(ts: datetime, interval: str, now: datetime) -> bool:
+def bar_is_complete(ts: datetime, interval: str, now: datetime,
+                    market: Market = NSE) -> bool:
     """Has the bar stamped `ts` finished?
 
     `now` is passed in rather than read from the clock so this is testable
     against a frozen time, which is the only way to test it honestly.
     """
-    return now.astimezone(IST) >= bar_end(ts, interval)
+    return now.astimezone(IST) >= bar_end(ts, interval, market)
 
 
-def split(bars: list, interval: str, now: datetime) -> tuple[list, object | None]:
+def split(bars: list, interval: str, now: datetime,
+          market: Market = NSE) -> tuple[list, object | None]:
     """(completed bars, forming bar or None).
 
     The single entry point. Everything else here is built on it, so there is
@@ -206,7 +216,7 @@ def split(bars: list, interval: str, now: datetime) -> tuple[list, object | None
         return [], None
     done, forming = [], None
     for bar in bars:
-        if bar_is_complete(bar.ts, interval, now):
+        if bar_is_complete(bar.ts, interval, now, market):
             done.append(bar)
         else:
             # Bars are sorted, so the first incomplete one is the forming bar
@@ -217,18 +227,21 @@ def split(bars: list, interval: str, now: datetime) -> tuple[list, object | None
     return done, forming
 
 
-def last_complete_bar(bars: list, interval: str, now: datetime):
+def last_complete_bar(bars: list, interval: str, now: datetime,
+                      market: Market = NSE):
     """The newest bar that has finished, or None."""
-    done, _ = split(bars, interval, now)
+    done, _ = split(bars, interval, now, market)
     return done[-1] if done else None
 
 
-def forming_bar(bars: list, interval: str, now: datetime):
+def forming_bar(bars: list, interval: str, now: datetime,
+                market: Market = NSE):
     """The bar still being built, or None when the period has closed."""
-    return split(bars, interval, now)[1]
+    return split(bars, interval, now, market)[1]
 
 
-def choose(bars: list, interval: str, now: datetime, forming: bool):
+def choose(bars: list, interval: str, now: datetime, forming: bool,
+           market: Market = NSE):
     """(bar, BarChoice) for the mode a scanner asked for.
 
     Returns `(None, ...)` rather than falling back to the other kind. A scanner
@@ -236,7 +249,7 @@ def choose(bars: list, interval: str, now: datetime, forming: bool):
     and substituting the completed bar would silently turn an 'about to close'
     list into a 'closed' one.
     """
-    done, live = split(bars, interval, now)
+    done, live = split(bars, interval, now, market)
     bar = live if forming else (done[-1] if done else None)
     return bar, BarChoice(bar_ts=bar.ts if bar else None,
                           complete=not forming, interval=interval)

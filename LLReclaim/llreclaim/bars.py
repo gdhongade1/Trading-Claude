@@ -183,12 +183,73 @@ INTRADAY_SPAN = {
 }
 
 
-def session_end(day: date) -> datetime:
-    """When trading stops on `day`, IST."""
-    return datetime.combine(day, SESSION_CLOSE, tzinfo=IST)
+@dataclass(frozen=True, slots=True)
+class Market:
+    """When an instrument's market is open, for completeness arithmetic only.
+
+    ### Why the clip to a session close is not universal
+
+    An NSE hourly bar stamped 15:15 covers only 15:15-15:30, because the
+    exchange shuts before a full hour elapses, so `bar_end` clips to the close.
+    Applied to a 24-hour instrument that clip is not merely wrong, it is
+    backwards: a spot-FX bar stamped 17:00 IST gets an end of 15:30 — BEFORE the
+    bar starts — so it reads complete the instant it appears, while it is still
+    accumulating. That is the precise failure this whole module exists to
+    prevent, and it would reach disk through `cache.merge`.
+
+    A `close` of None means continuous: no clip, and a bar ends exactly one span
+    after it starts. That is simpler than the NSE case, not harder. A market with
+    a mid-day halt (gold futures break 17:00-18:00 ET) needs no special case
+    either: the halt shows up as a missing stamp, and the bar before it ends on
+    time regardless.
+
+    `saturday` says whether the week spills past midnight IST. Forex runs to
+    17:00 New York on Friday, which is 03:30 Saturday in IST.
+    """
+
+    name: str
+    open: time | None
+    close: time | None
+    saturday: bool = False
+
+    @property
+    def continuous(self) -> bool:
+        return self.close is None
+
+    def trades_on(self, day: date) -> bool:
+        """Is `day` a day this market trades at all?
+
+        Holidays are NOT known here, for the reason given in `is_trading_day`
+        downstream: a holiday is indistinguishable from a day the provider
+        served nothing, and that case is already handled honestly.
+        """
+        if day.weekday() < 5:
+            return True
+        return self.saturday and day.weekday() == 5
 
 
-def bar_end(ts: datetime, interval: str) -> datetime | None:
+NSE = Market("NSE", SESSION_OPEN, SESSION_CLOSE)
+
+# Spot FX: continuous from 17:00 New York Sunday to 17:00 New York Friday, which
+# in IST is Monday 03:30 to Saturday 03:30. Verified against the provider —
+# EURUSD=X returns 60m bars for all 24 hours, 1,419 of them over 60 days.
+FOREX = Market("FX", None, None, saturday=True)
+
+
+def session_end(day: date, market: Market = NSE) -> datetime:
+    """When trading stops on `day`, IST.
+
+    For a continuous market there is no such instant; the day simply rolls over,
+    so this answers midnight at the end of `day` and callers clip nothing.
+    """
+    if market.close is None:
+        return datetime.combine(day + timedelta(days=1), time(0, 0),
+                                tzinfo=IST)
+    return datetime.combine(day, market.close, tzinfo=IST)
+
+
+def bar_end(ts: datetime, interval: str,
+            market: Market = NSE) -> datetime | None:
     """When the bar stamped `ts` stops accepting trades, or None if unknown.
 
     Bars are labelled by their OPEN time, so the 60m bar stamped 12:15 covers
@@ -200,19 +261,29 @@ def bar_end(ts: datetime, interval: str) -> datetime | None:
     every session's final bar would be held "incomplete" until 16:15, long
     after it had in fact closed.
 
+    A CONTINUOUS market takes no clip — see `Market`, where applying NSE's would
+    hand an evening bar an end earlier than its own start.
+
+    `market` defaults to NSE so every existing caller keeps its behaviour
+    exactly; a test pins that default, because it is what protects the NSE
+    correctness the other three projects rest on.
+
     None for an interval whose length is not known here, which callers treat as
     "cannot judge" rather than as either answer.
     """
     ist = ts.astimezone(IST)
     span = INTRADAY_SPAN.get(interval)
     if span is not None:
-        return min(ist + span, session_end(ist.date()))
+        if market.continuous:
+            return ist + span
+        return min(ist + span, session_end(ist.date(), market))
     if interval == "1d":
-        return session_end(ist.date())
+        return session_end(ist.date(), market)
     if interval == "1wk":
         # Through the Friday of the bar's week. Weekly bars are stamped with
         # their Monday.
-        return session_end(ist.date() + timedelta(days=4 - ist.weekday()))
+        return session_end(ist.date() + timedelta(days=4 - ist.weekday()),
+                           market)
     if interval == "1mo":
         day = ist.date()
         nxt = (date(day.year + 1, 1, 1) if day.month == 12
@@ -220,12 +291,13 @@ def bar_end(ts: datetime, interval: str) -> datetime | None:
         last = nxt - timedelta(days=1)
         while last.weekday() >= 5:              # back off a weekend
             last -= timedelta(days=1)
-        return session_end(last)
+        return session_end(last, market)
     return None
 
 
 def bar_is_complete(ts: datetime, interval: str,
-                    now: datetime | None = None) -> bool:
+                    now: datetime | None = None,
+                    market: Market = NSE) -> bool:
     """Has the bar stamped `ts` finished trading?
 
     `now` is a parameter rather than a call to the clock so this is testable
@@ -235,17 +307,18 @@ def bar_is_complete(ts: datetime, interval: str,
     of an interval this module does not model would be a silent data outage,
     which is worse than the thing the guard protects against.
     """
-    end = bar_end(ts, interval)
+    end = bar_end(ts, interval, market)
     if end is None:
         return True
     return (now or datetime.now(IST)).astimezone(IST) >= end
 
 
 def drop_forming(bars: list[Bar], interval: str,
-                 now: datetime | None = None) -> list[Bar]:
+                 now: datetime | None = None,
+                 market: Market = NSE) -> list[Bar]:
     """`bars` without any trailing bar whose period has not closed."""
     out = list(bars)
-    while out and not bar_is_complete(out[-1].ts, interval, now):
+    while out and not bar_is_complete(out[-1].ts, interval, now, market):
         out.pop()
     return out
 
