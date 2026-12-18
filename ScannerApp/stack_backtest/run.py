@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Backtest: hourly close above all CPRs and all SMAs, 1% target, swing-low stop.
+
+Run from the `ScannerApp` directory, as a module - this is a package, and the
+relative imports are what keep `backtest.engine` resolving to CPR's engine
+rather than to a same-named sibling:
+
+    python3 -m stack_backtest.run                     # as specified
+    python3 -m stack_backtest.run --symbol RELIANCE --trades
+    python3 -m stack_backtest.run --compare           # 1% vs wider targets
+    python3 -m stack_backtest.run --split             # out of sample
+    python3 -m stack_backtest.run --max-risk 2.0      # tighter setups only
+
+Entry is `h_bull_full` from the scanner registry: an hourly candle closes above
+the daily, weekly and monthly CPR and above the 20/50/200 hourly SMA, and the
+previous bar did not. The scanner and backtest packages are imported, never
+modified.
+
+### Read the breakeven column first
+
+A 1% target against a swing-low stop is a reward:risk below 1 — the median stop
+sits about 1.8% below the entry, so the trade risks roughly 1.8 to make 1. The
+`be%` column is the win rate this geometry needs to break even after costs. A
+strategy whose `win%` is below its `be%` loses money however good it looks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import statistics
+import sys
+from collections import Counter
+from datetime import date
+
+from . import bootstrap
+from . import data as dataload
+from .strategy import (
+    STOP_AS_SPECIFIED,
+    STOPS,
+    TARGET_AS_SPECIFIED,
+    TARGETS,
+    EntryParams,
+    entry_signal,
+)
+
+from cprscan.cache import BarCache                     # noqa: E402
+from cprscan.config import load_config                 # noqa: E402
+
+from backtest.engine import Costs, Rules, run          # noqa: E402
+from backtest.run import summarise                     # noqa: E402
+
+RULES = Rules(signal=entry_signal, stops=STOPS, targets=TARGETS)
+
+
+def breakeven_win_pct(median_risk_pct: float, target_pct: float,
+                      costs: Costs) -> float:
+    """Win rate needed for zero net P&L at this reward:risk, after costs.
+
+    Both legs pay, so the realised win is the target less the round trip while
+    the loss stays the full stop width. Solving W*win = (1-W)*loss for W.
+    """
+    toll = costs.per_leg_pct * 2.0
+    win = target_pct - toll
+    loss = median_risk_pct + toll
+    if win <= 0:
+        return 100.0
+    return 100.0 * loss / (win + loss)
+
+
+def load_all(cache: BarCache, symbols: list[str], params: EntryParams,
+             quiet: bool = False) -> list:
+    out, thin = [], []
+    for symbol in symbols:
+        loaded = dataload.load(symbol, cache, params.sma_periods,
+                               params.swing_strength)
+        if loaded is None:
+            thin.append(symbol)
+        else:
+            out.append(loaded)
+    if not quiet:
+        print(f"  loaded {len(out)} of {len(symbols)} symbols")
+        if thin:
+            # Said out loud rather than left as a silent shortfall: a symbol
+            # without 250 hourly bars or without a monthly CPR cannot produce a
+            # signal, and a quietly smaller universe looks like a quieter
+            # strategy.
+            print(f"  {len(thin)} too thin to test "
+                  f"(<{dataload.MIN_HOURLY} hourly bars or no CPR): "
+                  f"{', '.join(thin[:8])}{' ...' if len(thin) > 8 else ''}")
+    return out
+
+
+def collect(datasets, stop: str, target: str, params: EntryParams,
+            costs: Costs, max_hold: int,
+            start: date | None = None, end: date | None = None):
+    trades, signals = [], 0
+    skipped: Counter = Counter()
+    for dataset in datasets:
+        result = run(dataset, stop, target, params=params, costs=costs,
+                     max_hold_bars=max_hold, rules=RULES)
+        signals += result.signals
+        skipped.update(result.skipped)
+        for trade in result.trades:
+            day = trade.entry_ts.date()
+            if start and day < start:
+                continue
+            if end and day > end:
+                continue
+            trades.append(trade)
+    return trades, signals, skipped
+
+
+def row_for(trades, stop: str, target: str, costs: Costs) -> dict | None:
+    summary = summarise(trades, stop, target)
+    if summary is None:
+        return None
+    target_pct = float(target.removeprefix("pct"))
+    summary["be"] = breakeven_win_pct(summary["risk"], target_pct, costs)
+    summary["edge"] = summary["win"] - summary["be"]
+    return summary
+
+
+def print_table(rows, title: str) -> None:
+    print(f"\n  {title}")
+    print(f"  {'stop':<11}{'target':<9}{'n':>6}{'win%':>7}{'be%':>7}{'edge':>7}"
+          f"{'exp R':>8}{'t':>7}{'PF':>6}{'risk%':>7}{'net%':>9}"
+          f"{'holdbars':>9}{'maxDD_R':>9}{'amb%':>6}")
+    print("  " + "-" * 115)
+    for r in rows:
+        print(f"  {r['stop']:<11}{r['target']:<9}{r['n']:>6}{r['win']:>7.1f}"
+              f"{r['be']:>7.1f}{r['edge']:>+7.1f}"
+              f"{r['exp_r']:>+8.3f}{r['t']:>+7.2f}{r['pf']:>6.2f}"
+              f"{r['risk']:>7.2f}{r['net_pct']:>+9.0f}{r['hold']:>9.0f}"
+              f"{r['dd_r']:>9.1f}{r['amb']:>6.1f}")
+
+
+def print_exits(trades, signals: int, skipped: Counter) -> None:
+    print(f"\n  signals {signals}, trades {len(trades)}")
+    if skipped:
+        print("  not taken: " + ", ".join(
+            f"{why} {n}" for why, n in skipped.most_common()))
+    if not trades:
+        return
+    reasons = Counter(t.reason.value for t in trades)
+    print("  exits:     " + ", ".join(
+        f"{why} {n} ({100.0 * n / len(trades):.0f}%)"
+        for why, n in reasons.most_common()))
+    gapped = sum(1 for t in trades if t.gapped)
+    print(f"  gapped through a level: {gapped} "
+          f"({100.0 * gapped / len(trades):.1f}%) - filled at the open, "
+          f"not the level")
+
+
+def print_trades(trades, limit: int = 40) -> None:
+    print(f"\n  first {min(limit, len(trades))} trades")
+    print(f"  {'symbol':<12}{'entry_ts':<17}{'entry':>9}{'stop':>9}"
+          f"{'target':>9}{'risk%':>7}{'exit':<12}{'net%':>7}{'bars':>6}")
+    print("  " + "-" * 98)
+    for t in sorted(trades, key=lambda x: x.entry_ts)[:limit]:
+        print(f"  {t.symbol:<12}{t.entry_ts.strftime('%Y-%m-%d %H:%M'):<17}"
+              f"{t.entry:>9.2f}{t.stop:>9.2f}{t.target:>9.2f}"
+              f"{t.risk_pct:>7.2f}{(t.reason.value if t.reason else ''):<12}"
+              f"{t.net_pct:>+7.2f}{t.bars_held:>6}")
+
+
+def halves(trades) -> tuple[list, list, date | None]:
+    """Split by entry date at the median, for a crude out-of-sample look."""
+    if not trades:
+        return [], [], None
+    days = sorted(t.entry_ts.date() for t in trades)
+    cut = days[len(days) // 2]
+    return ([t for t in trades if t.entry_ts.date() < cut],
+            [t for t in trades if t.entry_ts.date() >= cut], cut)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--index", default=None, help="universe (default: fno)")
+    p.add_argument("--symbol", action="append")
+    p.add_argument("--limit-symbols", type=int, default=None)
+    p.add_argument("--stop", default=STOP_AS_SPECIFIED, choices=sorted(STOPS))
+    p.add_argument("--target", default=TARGET_AS_SPECIFIED,
+                   choices=sorted(TARGETS))
+    p.add_argument("--compare", action="store_true",
+                   help="also run the wider targets, for context")
+    p.add_argument("--smas", default="20,50,200")
+    p.add_argument("--swing-strength", type=int, default=3,
+                   help="bars each side for a swing low (default 3)")
+    p.add_argument("--max-risk", type=float, default=0.0,
+                   help="skip entries whose stop is further than this %%")
+    p.add_argument("--max-hold", type=int, default=0, help="bars, 0 = no cap")
+    p.add_argument("--no-cross", action="store_true",
+                   help="signal on every qualifying bar, not just the crossing")
+    p.add_argument("--split", action="store_true",
+                   help="report both halves of the period separately")
+    p.add_argument("--trades", action="store_true", help="list trades")
+    p.add_argument("--slippage", type=float, default=0.05,
+                   help="per leg %%, on top of statutory costs")
+    args = p.parse_args(argv)
+
+    cfg = load_config()
+    cache = BarCache(bootstrap.cache_root(),
+                     derive_periods=cfg.get("paths.derive_periods", True))
+    if not cache.available():
+        print(f"  bar cache not found at {cache.root}")
+        return 2
+
+    symbols = args.symbol or cfg.symbols(args.index)
+    if args.limit_symbols:
+        symbols = symbols[:args.limit_symbols]
+
+    params = EntryParams(
+        sma_periods=tuple(int(x) for x in args.smas.split(",") if x.strip()),
+        swing_strength=args.swing_strength,
+        require_cross=not args.no_cross,
+        max_risk_pct=args.max_risk)
+    costs = Costs(slippage_pct=args.slippage)
+
+    print(f"  cache {cache.root}")
+    print(f"  entry: hourly close above daily+weekly+monthly CPR and "
+          f"{'/'.join(str(p) for p in params.sma_periods)} SMA"
+          f"{' (crossing only)' if params.require_cross else ' (every bar)'}")
+    datasets = load_all(cache, symbols, params)
+    if not datasets:
+        print("  nothing to test")
+        return 1
+
+    spans = [d.hourly[0].ts.date() for d in datasets]
+    ends = [d.hourly[-1].ts.date() for d in datasets]
+    print(f"  period {min(spans)} -> {max(ends)}")
+
+    targets = ([args.target] if not args.compare
+               else [args.target] + [t for t in sorted(TARGETS)
+                                     if t != args.target])
+
+    rows, headline = [], None
+    for target in targets:
+        trades, signals, skipped = collect(datasets, args.stop, target,
+                                           params, costs, args.max_hold)
+        row = row_for(trades, args.stop, target, costs)
+        if row is not None:
+            rows.append(row)
+        if target == args.target:
+            headline = (trades, signals, skipped)
+
+    if not rows:
+        print("\n  no trades")
+        if headline:
+            print_exits(*headline)
+        return 0
+
+    print_table(rows, "as specified" if not args.compare
+                else "target comparison (first row is as specified)")
+
+    trades, signals, skipped = headline
+    print_exits(trades, signals, skipped)
+
+    if args.split and trades:
+        first, second, cut = halves(trades)
+        split_rows = [r for r in (row_for(first, args.stop, args.target, costs),
+                                  row_for(second, args.stop, args.target, costs))
+                      if r is not None]
+        if split_rows:
+            print_table(split_rows, f"out of sample, split at {cut}")
+
+    if args.trades:
+        print_trades(trades)
+
+    verdict(rows[0])
+    return 0
+
+
+def verdict(row: dict) -> None:
+    """State the answer in one line, because a table invites wishful reading."""
+    print()
+    if row["edge"] > 0 and row["exp_r"] > 0:
+        print(f"  Win rate {row['win']:.1f}% clears the {row['be']:.1f}% "
+              f"breakeven by {row['edge']:+.1f} points: "
+              f"{row['exp_r']:+.3f}R per trade over {row['n']} trades.")
+    else:
+        print(f"  Win rate {row['win']:.1f}% is BELOW the {row['be']:.1f}% "
+              f"this reward:risk needs ({row['edge']:+.1f} points): "
+              f"{row['exp_r']:+.3f}R per trade over {row['n']} trades.")
+        print("  A 1% target against a ~"
+              f"{row['risk']:.1f}% stop risks more than it makes, so the win "
+              "rate has to carry it. Try --compare for wider targets, or "
+              "--max-risk to take only the tighter setups.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

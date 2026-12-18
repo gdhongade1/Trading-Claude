@@ -1,0 +1,143 @@
+# Hourly full-stack long entry — backtest
+
+Entry: an hourly candle **closes above the daily, weekly and monthly CPR and
+above the 20/50/200 hourly SMA**, and the previous bar did not.
+Target **1%**. Stop at the **latest confirmed hourly swing low**. Long only.
+
+This is the `h_bull_full` scanner in `backend/app/registry.py` measured rather
+than restated, so the result is about the board that is actually run.
+
+```bash
+cd ScannerApp
+python3 -m pytest stack_backtest/tests/ -q
+python3 -m stack_backtest.run                      # as specified
+python3 -m stack_backtest.run --compare --split    # context + out of sample
+python3 -m stack_backtest.run --symbol RELIANCE --trades
+```
+
+## The answer
+
+212 F&O names, Dec 2023 → Dec 2026, **21,901 trades**:
+
+| | value |
+|---|---|
+| win rate | **70.9%** |
+| breakeven win rate needed | **79.9%** |
+| expectancy | **−0.135R** per trade |
+| t-statistic | **−25.6** |
+| median stop distance | 2.87% |
+| profit factor | 0.67 |
+
+**The signal predicts direction and still loses money.** A 70.9% win rate is
+high — price really does tend to rise after this condition. But the median swing
+low sits 2.87% below the entry while the target is 1%, so each trade risks ~2.9
+to make ~1 and needs a 79.9% strike rate to break even. It is 9 points short.
+
+Stable under every variation tested:
+
+| variation | expectancy |
+|---|---|
+| as specified | −0.135R |
+| zero slippage (statutory costs only) | −0.095R |
+| 1.5% target | −0.128R |
+| 2% target | −0.116R |
+| 3% target | −0.099R |
+| every qualifying bar, not just crossings | −0.082R |
+| first half (to Jun 2025) | −0.123R |
+| second half (from Jun 2025) | −0.147R |
+
+### Tightening the stop makes it worse, not better
+
+The obvious fix is to take only setups whose swing low is close, improving the
+reward:risk. It fails, and how it fails is the most informative result here:
+
+| max stop distance | n | win% | needed | expectancy |
+|---|---|---|---|---|
+| 1.0% | 2,466 | 42.3% | 57.8% | **−0.432R** |
+| 1.5% | 6,132 | 50.3% | 64.4% | −0.322R |
+| 2.0% | 9,499 | 55.6% | 68.4% | −0.258R |
+| 2.5% | 12,300 | 59.3% | 71.2% | −0.222R |
+| no cap | 21,901 | 70.9% | 79.9% | −0.135R |
+
+Win rate falls almost exactly as fast as the stop tightens. A stop 0.84% away is
+inside the hour-to-hour noise and gets hit regardless of direction. That
+relationship — payoff improving and win rate degrading in step, at every
+distance — is the signature of a price series whose drift over the holding
+period is too small to pay for the spread. There is no stop distance at which
+this combination of entry and 1% target turns positive.
+
+**What this does not say:** that the scanner is useless. The condition selects
+genuine strength (a 70.9% hit rate on a 1% move is not noise). What it says is
+that pairing it with a 1% target and a swing-low stop inverts the payoff. A
+profitable use of this signal needs the reward to exceed the risk — which means
+either a target well beyond 3%, or a stop far tighter than any swing low, which
+the table above shows does not survive the noise.
+
+## How it is built
+
+Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This
+package imports them.
+
+| imported | for |
+|---|---|
+| `CPR/backtest/engine.py` — `run`, `Rules`, `Costs` | next-bar-open fills, gaps, ambiguous bars, delivery costs |
+| `CPR/backtest/data.py` — `levels_by_period`, `rolling_smas` | weekly/monthly CPR in force, streaming SMAs |
+| `CPR/backtest/run.py` — `summarise` | the statistics table |
+| `llreclaim/indicators/pivots.py` — `PivotDetector` | confirmed swing lows |
+| `cprscan.cache` / `cprscan.indicator` / `cprscan.config` | bars, CPR arithmetic, the F&O universe |
+
+`engine.py` owns the honesty: the signal is a **close**, so the fill is the
+**next bar's open**; a bar opening beyond a level **gapped through it** and
+fills at the open (16.0% of trades here); a bar spanning both stop and target
+books the stop and is counted (`amb%`, 0.2% here, so the assumption carries
+almost nothing).
+
+### Why `stack_backtest` and not `backtest`
+
+CPR already has a top-level package called `backtest`, and this code imports
+`backtest.engine` from it. Two directories of the same name on `sys.path`
+resolve by path order — a wrong-module import that still runs. The name is
+different so the ambiguity cannot arise.
+
+### The two places lookahead could have crept in
+
+1. **Daily CPR.** `levels_by_period` raises for `1d`, so
+   `daily_levels_by_session` does it here: a bar governs the session *after*
+   it, never its own. The first session is absent and reads as a refusal.
+2. **Swing lows.** `PivotDetector` has no batch API on purpose — a pivot at bar
+   `i` with strength 3 is unknowable until `i+3` closes. It is streamed forward
+   so `swing_lows[i]` only contains pivots bar `i` could have seen. The stop is
+   therefore the last low confirmed **three bars ago or earlier**, not the
+   lowest low since.
+
+Both are pinned by tests that truncate the series at bar `i` and assert the
+answer at `i` is unchanged — if later bars alter an earlier reading, something
+read the future.
+
+### One known imprecision, measured rather than assumed
+
+The 1% target is computed from the **signal bar's close**, not from the fill.
+The engine hands a target rule only the levels known at signal time, and the fill
+price is not among them — so a percentage target cannot be measured from it
+without modifying `engine.py`, which this package does not do.
+
+Measured over 4,245 trades, the fill sits a mean **+0.046%** above the signal
+close — which is almost exactly the 0.05% slippage, i.e. the underlying gap
+between close and next open is near zero. The realised target is therefore about
+**0.954% above the fill** rather than 1.000%.
+
+That makes the result very slightly pessimistic. It is 4.6% of the target
+against a 2.87% stop and a 9-percentage-point shortfall in win rate, so it
+cannot account for the conclusion — but it is stated rather than buried, because
+a reader checking a trade by hand will otherwise find the target does not match
+`fill × 1.01` and reasonably wonder what else is off.
+
+## Refusals are reported, never silent
+
+- 6 of 218 symbols too thin to test (under 250 hourly bars, or no monthly CPR);
+  named in the output rather than quietly dropped.
+- A missing CPR or a warming-up SMA **refuses** the bar instead of passing on
+  the remaining conditions.
+- A swing low at or above the entry gives no stop below the fill; the engine
+  books `no_valid_levels` rather than substituting a level the strategy never
+  specified.

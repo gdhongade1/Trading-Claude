@@ -1,0 +1,227 @@
+"""The entry rule, the stop, and the thing that must never happen: lookahead.
+
+Bars are hand-built so every expectation is arithmetic a reader can check,
+and nothing here touches the network or the bar cache.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from stack_backtest import data as dataload
+from stack_backtest.strategy import (
+    STOPS,
+    TARGETS,
+    EntryParams,
+    entry_signal,
+)
+
+from cprscan.bars import Bar
+from cprscan.indicator import Cpr, cpr_from
+
+IST = timezone(timedelta(hours=5, minutes=30))
+START = datetime(2026, 1, 5, 9, 15, tzinfo=IST)
+
+
+def bar(i: int, close: float, high: float | None = None,
+        low: float | None = None, open_: float | None = None) -> Bar:
+    """One hourly bar `i` hours after START."""
+    return Bar(ts=START + timedelta(hours=i),
+               open=close if open_ is None else open_,
+               high=close if high is None else high,
+               low=close if low is None else low,
+               close=close, volume=1000)
+
+
+def flat_cpr(level: float) -> Cpr:
+    """A CPR whose TC sits at `level`, built through cpr_from, not by hand."""
+    return cpr_from(Bar(ts=START, open=level, high=level, low=level,
+                        close=level, volume=1))
+
+
+def make_data(closes: list[float], *, tc: float = 100.0,
+              smas: list[dict[int, float] | None] | None = None,
+              swing_lows: list[float | None] | None = None,
+              bars: list[Bar] | None = None) -> dataload.SymbolData:
+    """A SymbolData with every CPR at `tc` and controllable SMAs/swings."""
+    hourly = bars or [bar(i, c) for i, c in enumerate(closes)]
+    cpr = flat_cpr(tc)
+    session = hourly[0].session
+    return dataload.SymbolData(
+        symbol="TEST",
+        hourly=hourly,
+        daily_cpr={b.session: cpr for b in hourly},
+        weekly_cpr={dataload.period_key(session, dataload.WEEKLY): cpr},
+        monthly_cpr={dataload.period_key(session, dataload.MONTHLY): cpr},
+        smas=smas if smas is not None else [{20: 90.0, 50: 80.0, 200: 70.0}] * len(hourly),
+        swing_lows=(swing_lows if swing_lows is not None
+                    else [95.0] * len(hourly)))
+
+
+# --- the crossing rule ----------------------------------------------------- #
+
+def test_only_the_crossing_bar_signals_not_every_bar_above_the_stack():
+    """The whole reason require_cross exists.
+
+    Five bars all closing above the stack must produce ONE signal. Without the
+    rule this returns five, and the statistics would describe the length of the
+    move rather than the setup.
+    """
+    data = make_data([99.0, 101.0, 102.0, 103.0, 104.0])
+    params = EntryParams()
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, params) is not None]
+    assert fired == [1]
+
+
+def test_without_the_crossing_rule_every_qualifying_bar_signals():
+    data = make_data([99.0, 101.0, 102.0, 103.0, 104.0])
+    params = EntryParams(require_cross=False)
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, params) is not None]
+    assert fired == [1, 2, 3, 4]
+
+
+def test_dropping_back_below_rearms_the_crossing():
+    data = make_data([99.0, 101.0, 99.5, 102.0])
+    params = EntryParams()
+    fired = [i for i in range(len(data.hourly))
+             if entry_signal(i, data, params) is not None]
+    assert fired == [1, 3]
+
+
+def test_the_first_bar_never_signals_because_it_has_no_predecessor():
+    data = make_data([101.0, 102.0])
+    assert entry_signal(0, data, EntryParams()) is None
+
+
+# --- the condition itself -------------------------------------------------- #
+
+def test_a_close_above_the_cprs_but_under_one_sma_does_not_signal():
+    data = make_data([99.0, 101.0],
+                     smas=[{20: 90.0, 50: 80.0, 200: 105.0}] * 2)
+    assert entry_signal(1, data, EntryParams()) is None
+
+
+def test_a_close_above_every_sma_but_not_above_tc_does_not_signal():
+    data = make_data([99.0, 100.0], tc=100.0)
+    # Strictly above is required: equal to TC is not above it.
+    assert entry_signal(1, data, EntryParams()) is None
+
+
+def test_a_missing_monthly_cpr_refuses_rather_than_passing_on_two():
+    data = make_data([99.0, 101.0])
+    data.monthly_cpr = {}
+    assert data.cprs_at(data.hourly[1].session) is None
+    assert entry_signal(1, data, EntryParams()) is None
+
+
+def test_a_warming_up_sma_refuses():
+    data = make_data([99.0, 101.0], smas=[None, None])
+    assert entry_signal(1, data, EntryParams()) is None
+
+
+def test_a_previous_bar_with_no_levels_is_not_treated_as_a_crossing():
+    """A warm-up boundary is not a signal.
+
+    If bar 0's SMAs are missing, bar 1 must refuse rather than count bar 0 as
+    "not above the stack" and call itself a crossing.
+    """
+    data = make_data([99.0, 101.0],
+                     smas=[None, {20: 90.0, 50: 80.0, 200: 70.0}])
+    assert entry_signal(1, data, EntryParams()) is None
+
+
+# --- stop and target ------------------------------------------------------- #
+
+def test_the_target_is_exactly_one_percent_above_the_entry():
+    data = make_data([99.0, 101.0])
+    levels = entry_signal(1, data, EntryParams())
+    assert levels is not None
+    assert TARGETS["pct1.0"](levels) == pytest.approx(101.0 * 1.01)
+
+
+def test_the_stop_is_the_latest_confirmed_swing_low():
+    data = make_data([99.0, 101.0], swing_lows=[None, 97.25])
+    levels = entry_signal(1, data, EntryParams())
+    assert STOPS["swing_low"](levels) == pytest.approx(97.25)
+
+
+def test_a_swing_low_above_the_entry_yields_no_stop():
+    """Refusal, not a clamp. The engine books this as no_valid_levels."""
+    data = make_data([99.0, 101.0], swing_lows=[None, 105.0])
+    levels = entry_signal(1, data, EntryParams())
+    assert levels is not None
+    assert STOPS["swing_low"](levels) is None
+
+
+def test_no_confirmed_swing_low_yet_yields_no_stop():
+    data = make_data([99.0, 101.0], swing_lows=[None, None])
+    levels = entry_signal(1, data, EntryParams())
+    assert STOPS["swing_low"](levels) is None
+
+
+# --- swing lows: the lookahead guard --------------------------------------- #
+
+def test_a_swing_low_is_not_reported_until_strength_bars_have_closed():
+    """A V at index 3 with strength 2 is unknowable until index 5."""
+    bars = [bar(i, c) for i, c in
+            enumerate([110.0, 108.0, 106.0, 100.0, 104.0, 107.0, 109.0])]
+    lows = dataload.confirmed_swing_lows(bars, strength=2)
+    assert lows[:5] == [None, None, None, None, None]
+    assert lows[5] == pytest.approx(100.0)
+    assert lows[6] == pytest.approx(100.0)
+
+
+def test_swing_lows_computed_on_a_truncated_series_match_the_full_one():
+    """The lookahead guard, stated as an invariant.
+
+    Whatever the strategy sees at bar `i` must not change when later bars
+    arrive. Truncating the series at `i` and recomputing has to give the same
+    answer at `i` — if it does not, something read the future.
+    """
+    closes = [110, 108, 106, 100, 104, 107, 109, 103, 99, 101, 105, 112, 108]
+    bars = [bar(i, float(c), high=float(c) + 1, low=float(c) - 1)
+            for i, c in enumerate(closes)]
+    full = dataload.confirmed_swing_lows(bars, strength=3)
+    for i in range(len(bars)):
+        truncated = dataload.confirmed_swing_lows(bars[:i + 1], strength=3)
+        assert truncated[i] == full[i], f"bar {i} changed when the future arrived"
+
+
+def test_the_entry_signal_is_unchanged_by_later_bars():
+    """The same invariant, through the whole signal rather than just the stop."""
+    closes = [99.0, 101.0, 102.0, 98.0, 103.0, 104.0]
+    params = EntryParams()
+    full = make_data(closes)
+    for i in range(len(closes)):
+        partial = make_data(closes[:i + 1])
+        a = entry_signal(i, full, params)
+        b = entry_signal(i, partial, params)
+        assert (a is None) == (b is None), f"bar {i} disagrees"
+        if a is not None:
+            assert a.entry == b.entry
+
+
+# --- the daily CPR map ----------------------------------------------------- #
+
+def test_a_daily_bar_governs_the_next_session_not_its_own():
+    """The lookahead that `levels_by_period` exists to prevent, for daily."""
+    days = [Bar(ts=datetime(2026, 1, 5 + i, 9, 15, tzinfo=IST),
+                open=100.0, high=110.0 + i, low=90.0, close=100.0, volume=1)
+            for i in range(3)]
+    levels = dataload.daily_levels_by_session(days)
+
+    # The first session has no predecessor, so it is absent - a refusal.
+    assert days[0].session not in levels
+    # Day 1 is governed by day 0's bar, not its own.
+    assert levels[days[1].session].tc == pytest.approx(cpr_from(days[0]).tc)
+    assert levels[days[2].session].tc == pytest.approx(cpr_from(days[1]).tc)
+
+
+def test_a_single_daily_bar_governs_nothing():
+    days = [Bar(ts=START, open=100.0, high=110.0, low=90.0,
+                close=100.0, volume=1)]
+    assert dataload.daily_levels_by_session(days) == {}

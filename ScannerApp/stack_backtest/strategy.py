@@ -1,0 +1,163 @@
+"""The entry rule, the stop, and the target.
+
+These are the three pieces `CPR/backtest/engine.py` takes through its `Rules`
+dataclass. Everything the engine already owns — fills at the next bar's open,
+gaps filling at the open rather than the level, a bar that spans both levels
+booking the stop and being counted, delivery-rate costs — is inherited and must
+not be re-derived here.
+
+### Entry
+
+An hourly candle closes above the TC of the daily, weekly AND monthly CPR, and
+above the 20, 50 and 200 hourly SMA. That is `h_bull_full` from
+`ScannerApp/backend/app/registry.py`, so this measures the board that is
+actually run rather than an approximation of it.
+
+TC is the comparison because, in this codebase, CPR edges are labelled by value:
+`TC = 2*pivot - BC` is recomputed so the larger number is always TC. "Above the
+CPR" therefore means above TC, the top edge.
+
+### Only the crossing bar
+
+Once a name is above the whole stack, every subsequent hourly bar also satisfies
+the condition. Without a crossing rule the strategy would enter hundreds of times
+in one move and the statistics would describe how long trends last rather than
+whether the signal works. `CPR/backtest/strategy.py` documents the same trap.
+
+The crossing is tested against the FULL condition on the previous bar, measured
+with the previous bar's own levels. Comparing against today's levels would call a
+bar a crossing merely because the CPR moved underneath a price that never went
+anywhere — a period boundary is not a signal.
+
+### Stop and target
+
+The stop is the latest confirmed hourly swing low, which is already lookahead-free
+(see `data.confirmed_swing_lows`). The target is a flat 1% above the entry.
+
+Both may refuse. A swing low at or above the entry gives no stop below the fill,
+and the engine books that as `no_valid_levels` rather than substituting
+something. That refusal matters: silently widening to "some other level" would
+report trades the strategy never specified.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from . import bootstrap  # noqa: F401  - puts CPR and LLReclaim on sys.path
+
+from cprscan.indicator import Cpr   # noqa: E402
+
+from .data import SymbolData
+
+# The condition, as named in the scanner registry.
+SCANNER_ID = "h_bull_full"
+
+
+@dataclass(frozen=True)
+class StackLevels:
+    """Everything an exit rule may read at the moment of entry.
+
+    The engine reads `.entry` directly and passes the whole object to the stop
+    and target callables; the rest is here so a trade can be explained after the
+    fact without recomputing anything.
+    """
+
+    entry: float
+    swing_low: float | None
+    cprs: dict[str, Cpr]
+    smas: dict[int, float]
+
+
+@dataclass(frozen=True)
+class EntryParams:
+    """Engine-visible knobs. `max_risk_pct`/`min_risk_pct` are read by the engine."""
+
+    sma_periods: tuple[int, ...] = (20, 50, 200)
+    swing_strength: int = 3
+    require_cross: bool = True
+    # Skip an entry whose stop sits further than this below it. 0 = off.
+    # Relevant here because the median swing low is ~1.8% away and the tail
+    # reaches past 5%, where a 1% target is a very poor reward:risk.
+    max_risk_pct: float = 0.0
+    min_risk_pct: float = 0.05
+
+
+# --- stop candidates ------------------------------------------------------- #
+
+def _below(value: float | None, entry: float) -> float | None:
+    return value if value is not None and value < entry else None
+
+
+STOPS = {
+    "swing_low": lambda L: _below(L.swing_low, L.entry),
+}
+
+# --- target candidates ----------------------------------------------------- #
+
+def _pct_target(pct: float):
+    return lambda L: L.entry * (1.0 + pct / 100.0)
+
+
+TARGETS = {
+    "pct1.0": _pct_target(1.0),
+    # Context only, reached via `run.py --compare`. The headline result is
+    # pct1.0, which is the strategy as specified.
+    "pct1.5": _pct_target(1.5),
+    "pct2.0": _pct_target(2.0),
+    "pct3.0": _pct_target(3.0),
+}
+
+TARGET_AS_SPECIFIED = "pct1.0"
+STOP_AS_SPECIFIED = "swing_low"
+
+
+def _above_stack(close: float, cprs: dict[str, Cpr],
+                 smas: dict[int, float]) -> bool:
+    """The whole condition, in one place so entry and crossing cannot drift."""
+    return (all(close > cpr.tc for cpr in cprs.values())
+            and all(close > sma for sma in smas.values()))
+
+
+def _stack_at(data: SymbolData, i: int) -> tuple[dict[str, Cpr], dict] | None:
+    """The levels governing bar `i`, or None when any is unavailable."""
+    bar = data.hourly[i]
+    cprs = data.cprs_at(bar.session)
+    if cprs is None:
+        return None
+    smas = data.smas[i]
+    if not smas:
+        return None
+    return cprs, smas
+
+
+def entry_signal(i: int, data: SymbolData,
+                 params: EntryParams) -> StackLevels | None:
+    """Does the hourly bar at index `i` complete the entry condition?
+
+    Returns the levels to trade it with, or None. Reads nothing after bar `i`.
+    """
+    levels = _stack_at(data, i)
+    if levels is None:
+        return None
+    cprs, smas = levels
+
+    bar = data.hourly[i]
+    if not _above_stack(bar.close, cprs, smas):
+        return None
+
+    if params.require_cross:
+        if i == 0:
+            return None
+        prev = _stack_at(data, i - 1)
+        # A previous bar whose levels cannot be evaluated is NOT treated as a
+        # crossing. Admitting it would turn every warm-up boundary and every
+        # data gap into a signal.
+        if prev is None:
+            return None
+        prev_cprs, prev_smas = prev
+        if _above_stack(data.hourly[i - 1].close, prev_cprs, prev_smas):
+            return None
+
+    return StackLevels(entry=bar.close, swing_low=data.swing_lows[i],
+                       cprs=cprs, smas=dict(smas))
