@@ -342,6 +342,48 @@ def test_no_confirmed_swing_low_yet_yields_no_stop():
     assert STOPS["swing_low"](levels) is None
 
 
+# --- the low-or-200 stop ---------------------------------------------------- #
+
+def test_low_or_200_takes_whichever_is_farther_from_the_entry():
+    """Farther means lower, since both sit below the entry by construction."""
+    smas = {20: 99.0, 50: 98.0, 200: 90.0}
+    bars = [bar(0, 95.0), bar(1, 101.0, low=97.0)]
+    data = make_data([], smas=[smas] * 2, bars=bars)
+    levels = entry_signal(1, data, EntryParams())
+    assert levels is not None
+    # candle low 97.0 vs SMA200 90.0 -> the 200 is farther.
+    assert STOPS["low_or_200"](levels) == pytest.approx(90.0)
+    assert STOPS["low_or_200_near"](levels) == pytest.approx(97.0)
+
+
+def test_low_or_200_takes_the_candle_low_when_that_is_farther():
+    smas = {20: 99.5, 50: 99.0, 200: 98.5}
+    bars = [bar(0, 95.0), bar(1, 101.0, low=96.0)]
+    data = make_data([], smas=[smas] * 2, bars=bars)
+    levels = entry_signal(1, data, EntryParams())
+    # candle low 96.0 vs SMA200 98.5 -> the low is farther.
+    assert STOPS["low_or_200"](levels) == pytest.approx(96.0)
+    assert STOPS["low_or_200_near"](levels) == pytest.approx(98.5)
+
+
+def test_low_or_200_follows_the_configured_periods():
+    """With --smas 10,100 the 'slowest' is the 100, not a hardcoded 200."""
+    smas = {10: 99.0, 100: 88.0}
+    bars = [bar(0, 95.0), bar(1, 101.0, low=97.0)]
+    data = make_data([], smas=[smas] * 2, bars=bars)
+    levels = entry_signal(1, data, EntryParams(sma_periods=(10, 100)))
+    assert STOPS["low_or_200"](levels) == pytest.approx(88.0)
+
+
+def test_a_candle_that_closed_on_its_low_falls_back_to_the_sma():
+    """No stop below the entry from the candle, so the average carries it."""
+    smas = {20: 99.0, 50: 98.0, 200: 90.0}
+    bars = [bar(0, 95.0), bar(1, 101.0, low=101.0)]
+    data = make_data([], smas=[smas] * 2, bars=bars)
+    levels = entry_signal(1, data, EntryParams())
+    assert STOPS["low_or_200"](levels) == pytest.approx(90.0)
+
+
 # --- swing lows: the lookahead guard --------------------------------------- #
 
 def test_a_swing_low_is_not_reported_until_strength_bars_have_closed():

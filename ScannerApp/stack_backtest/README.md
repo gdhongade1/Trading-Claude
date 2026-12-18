@@ -312,6 +312,63 @@ It still does not convert into return. Expectancy is flat across the sweep and
 significance collapses as the sample shrinks (t from +2.92 to under 1). The
 filter buys a better coin flip and pays for it in trade count.
 
+### Daily, tight picture, stop at the candle low or the 200 SMA, 2% target
+
+`--stop low_or_200` places the stop at whichever of the signalling candle's low
+and the slowest SMA is **farther** from the entry. Both sit below it by
+construction — the entry needs a close above every average, and a bar's low
+cannot exceed its close — so farther means the lower price. (`low_or_200_near`
+is the same two levels read the other way, for contrast.)
+
+```bash
+python3 -m stack_backtest.run --timeframe 1d --target pct2.0 \
+    --stop low_or_200 --max-sma-spread 3.0
+```
+
+| tight | n | win% | risk% | exp R | PF | t |
+|---|---|---|---|---|---|---|
+| ≤1% | 264 | 65.5 | 3.68 | −0.049 | 0.97 | −0.85 |
+| ≤2% | 903 | 69.0 | 4.39 | −0.022 | 0.99 | −0.77 |
+| ≤3% | 1,847 | 70.8 | 4.84 | −0.009 | 0.99 | −0.41 |
+| ≤5% | 4,176 | 74.6 | 6.03 | +0.014 | 1.04 | +0.86 |
+| ≤8% | 7,667 | 78.0 | 7.85 | +0.009 | 1.06 | +0.94 |
+| off | 23,673 | 87.3 | **18.20** | +0.019 | **1.37** | +5.57 |
+
+**What the tight filter does here is control risk, not add edge.** Unfiltered,
+the 200 SMA sits a median 18.20% below entry, which against a 2% target is
+0.11R — unusable. Tightening the cluster drags the 200 SMA up towards price and
+the stop with it, to 4.84% at ≤3%. That is a genuine, mechanical use for the
+filter that the earlier tests could not show, and it is the best argument for
+it so far.
+
+The configuration itself is **flat**: at ≤3% it is PF 0.99 over 1,847 trades,
+with both split halves flat (+0.004 and −0.023). In the current regime it is
+clearly negative — from 2024, PF 0.82 at ≤3% and 0.80 at ≤5%, t of −2.38 and
+−2.08.
+
+**The unfiltered row is a trap, and it is the one that looks best.** PF 1.37 at
+t = +5.57 comes from winning 2.00% about 87% of the time and losing a mean
+10.22% when stopped, with a 117R peak-to-trough. It sells tail risk. Worse, it
+is the configuration *most* exposed to the survivorship problem: its profit is
+the wide stop rarely being hit, and a universe of today's F&O constituents has
+had removed from it precisely the names that would have blown through an 18%
+stop. Do not read that row as an edge.
+
+#### A reporting limitation this rule exposed
+
+`be%` and `cf` both compare the win rate against **one median stop width**. That
+is fair for the swing-low rule, whose stops cluster inside a point. It is not
+fair for `low_or_200`, whose stops run from under 5% to over 40% — and the width
+is not independent of the outcome: a tight stop is likelier to be hit, so the
+losers are systematically the narrow-stopped trades (median 12.2% against the
+winners' 19.0%) and the median *overstates* the loss actually taken. That is why
+`cf` reads −2.8 while the rule is genuinely positive in absolute P&L.
+
+`run.py` now prints a NOTE whenever p75/p25 of stop width exceeds 2×, saying so
+and pointing at `exp R` and `net%`, which are measured per trade and stay
+correct. The lesson generalises: a single-number risk summary is only safe when
+risk is actually single-numbered.
+
 ## How it is built
 
 Nothing in `CPR/`, `LLReclaim/`, `DowBreakout/` or `backend/` is modified. This

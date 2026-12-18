@@ -153,6 +153,36 @@ def print_table(rows, title: str) -> None:
               f"{r['dd_r']:>9.1f}{r['amb']:>6.1f}")
 
 
+def warn_if_risk_is_dispersed(trades) -> None:
+    """Say when `be%` and `cf` cannot be trusted, rather than letting them lie.
+
+    Both columns compare the win rate against a single representative stop
+    width - the median. That holds when stops cluster, as the swing-low rule's
+    do (p25 to p75 inside a point). It breaks for a rule like `low_or_200`,
+    whose stops run from under 5% to over 40%: there the median describes
+    almost none of the trades, and worse, the width is not independent of the
+    outcome. A tight stop is likelier to be hit, so losers are systematically
+    the narrow-stopped trades and the median overstates the loss actually
+    taken. `exp R` and `net%` are measured per trade and stay correct.
+    """
+    if len(trades) < 30:
+        return
+    risks = sorted(t.risk_pct for t in trades)
+    p25, p75 = risks[len(risks) // 4], risks[3 * len(risks) // 4]
+    if p25 <= 0 or p75 / p25 < 2.0:
+        return
+    losers = [t.risk_pct for t in trades if not t.is_win]
+    winners = [t.risk_pct for t in trades if t.is_win]
+    print(f"\n  NOTE: stop widths run p25 {p25:.1f}% to p75 {p75:.1f}%, so the "
+          f"be% and cf columns - which assume one median width - do not "
+          f"describe this rule.")
+    if losers and winners:
+        print(f"        losers median {statistics.median(losers):.1f}% vs "
+              f"winners {statistics.median(winners):.1f}%: the narrow-stopped "
+              f"trades are the ones that get hit, so the median overstates "
+              f"the average loss. Read exp R and net%, which are per trade.")
+
+
 def print_exits(trades, signals: int, skipped: Counter) -> None:
     print(f"\n  signals {signals}, trades {len(trades)}")
     if skipped:
@@ -313,6 +343,7 @@ def main(argv=None) -> int:
 
     trades, signals, skipped = headline
     print_exits(trades, signals, skipped)
+    warn_if_risk_is_dispersed(trades)
 
     if args.split and trades:
         first, second, cut = halves(trades)

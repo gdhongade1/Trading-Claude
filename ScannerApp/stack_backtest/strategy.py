@@ -67,6 +67,11 @@ class StackLevels:
     swing_low: float | None
     cprs: dict[str, Cpr]
     smas: dict[int, float]
+    # The low of the bar that signalled. With `entry_delay = 0` that is the
+    # crossing candle itself, which is what the "below the crossing candle's
+    # low" stop means; with a delay it is the bar the levels were taken from,
+    # consistent with everything else in here.
+    bar_low: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -101,8 +106,45 @@ def _below(value: float | None, entry: float) -> float | None:
     return value if value is not None and value < entry else None
 
 
+def _slowest_sma(smas: dict[int, float]) -> float | None:
+    """The value of the slowest configured average - the 200 by default."""
+    return smas[max(smas)] if smas else None
+
+
+def _low_or_slow_sma(L: StackLevels) -> float | None:
+    """The FARTHER of the signalling candle's low and the slowest SMA.
+
+    Both sit below the entry by construction - the entry condition requires a
+    close above every average, and a bar's low cannot exceed its close - so
+    "farther from the entry" is the LOWER of the two prices, hence `min`.
+
+    Using whichever is farther is the wider, safer stop of the pair: it gives
+    the trade room to breathe past both the candle that triggered it and the
+    long-term average underpinning the trend. The cost is a worse reward:risk,
+    and on daily bars the 200 SMA can sit a very long way below price, so this
+    rule produces the widest stops in the package. The `risk%` column is where
+    that shows up.
+    """
+    low = _below(L.bar_low, L.entry)
+    slow = _below(_slowest_sma(L.smas), L.entry)
+    if low is None:
+        return slow
+    if slow is None:
+        return low
+    return min(low, slow)
+
+
 STOPS = {
     "swing_low": lambda L: _below(L.swing_low, L.entry),
+    # "Below the crossing candle's low or the 200 SMA, whichever is far."
+    "low_or_200": _low_or_slow_sma,
+    # The nearer of the two, for contrast - the same two levels read the other
+    # way, so the cost of choosing the wider one is measurable rather than
+    # assumed.
+    "low_or_200_near": lambda L: max(
+        [v for v in (_below(L.bar_low, L.entry),
+                     _below(_slowest_sma(L.smas), L.entry)) if v is not None],
+        default=None),
 }
 
 # --- target candidates ----------------------------------------------------- #
@@ -278,4 +320,4 @@ def entry_signal(i: int, data: SymbolData,
         return None
 
     return StackLevels(entry=bar.close, swing_low=data.swing_lows[i],
-                       cprs=cprs, smas=dict(smas))
+                       cprs=cprs, smas=dict(smas), bar_low=bar.low)
