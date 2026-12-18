@@ -81,13 +81,19 @@ cmd_status() {
     echo
     printf '  %-10s %8s %10s\n' interval symbols size
     printf '  %s\n' "------------------------------"
+    local total=0 n
     for d in "$CACHE"/bars/*/; do
         [ -d "$d" ] || continue
+        n=$(find "$d" -name '*.parquet' | wc -l | tr -d ' ')
+        total=$((total + n))
         printf '  %-10s %8s %10s\n' \
-            "$(basename "$d")" \
-            "$(find "$d" -name '*.parquet' | wc -l | tr -d ' ')" \
-            "$(du -sh "$d" | cut -f1)"
+            "$(basename "$d")" "$n" "$(du -sh "$d" | cut -f1)"
     done
+    printf '  %s\n' "------------------------------"
+    # Printed as a single number because that is what a restore is checked
+    # against: compare it with the manifest's counts, not with a figure
+    # remembered from a README, since the cache grows every session.
+    printf '  %-10s %8s\n' total "$total"
 }
 
 cmd_backup() {

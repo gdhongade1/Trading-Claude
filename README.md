@@ -38,13 +38,59 @@ LLReclaim.
 Then bring the bar cache across. **Do not re-fetch it.**
 
 ```bash
-# on the machine that has the cache
-./scripts/cache.sh backup /Volumes/Backup        # ~136MB archive + manifest
-
-# on the new machine, after cloning
-./scripts/cache.sh restore /Volumes/Backup/bars-YYYY-MM-DD.tar.zst
-./scripts/cache.sh status                        # confirm the counts
+# 1. on the machine that HAS the cache
+./scripts/cache.sh backup /Volumes/Backup        # ~130MB archive + manifest
+./scripts/cache.sh verify /Volumes/Backup/bars-YYYY-MM-DD.tar.zst
 ```
+
+`verify` must say `MATCH - archive is complete`. Do this before you trust the
+archive with anything, not after — the file count is the cheap check that
+catches a copy truncated by a full disk or a drive pulled early.
+
+Copy the archive **and its `.manifest`** across; `verify` cross-checks against
+the manifest and falls back to an unchecked count without it.
+
+```bash
+# 2. on the NEW machine — clone first, the cache lands inside the repo
+./scripts/cache.sh restore /Volumes/Backup/bars-YYYY-MM-DD.tar.zst
+./scripts/cache.sh status
+```
+
+`status` should report **3,027 files, 261M** (whatever the manifest recorded —
+the cache grows, so compare against the manifest, not against this number).
+
+### Confirm it actually works before relying on it
+
+A cache that arrived short produces no error anywhere. Check against a known
+result instead:
+
+```bash
+cd LLReclaim  && python3 -m pytest tests/ -q                 # 503 pass
+cd ../CPR     && python3 -m pytest tests/ backtest/tests/ -q # 107 pass
+cd ../DowBreakout && python3 -m pytest tests/ -q             # 59 pass
+cd ../Bulk_Deals_Claude && python3 -m pytest tests/ -q       # 144 pass
+```
+
+The tests use hand-built bars and no network, so they prove the code arrived,
+not the data. For the data, reproduce a measured result:
+
+```bash
+cd DowBreakout
+python3 dow.py backtest --stop dow_swing_low --target rr3.0
+```
+
+Expect **136 breakouts at +0.356 R, t = +2.30, PF 1.66, n = 136**.
+
+Fewer breakouts means the hourly history did not come across in full, and you
+are looking at a shorter window. The tools will not complain: they compute
+correctly on whatever is there. This number is the check.
+
+```bash
+python3 dow.py scan --no-refresh      # --no-refresh, so this reads only what you restored
+```
+
+Leave `--no-refresh` off afterwards; a normal `scan` catches the cache up by
+itself.
 
 ### Why re-fetching is not an option
 
@@ -106,8 +152,21 @@ Each project's README has its full command reference.
 ## Cache maintenance
 
 ```bash
-./scripts/cache.sh status                   # size and symbol count per interval
+./scripts/cache.sh status                   # per-interval counts, sizes, and the total
 ./scripts/cache.sh backup <dir>             # dated archive + manifest
 ./scripts/cache.sh verify <archive>         # per-interval counts vs the manifest
 ./scripts/cache.sh restore <archive>        # merge into LLReclaim/data/
 ```
+
+Back it up on a schedule you will actually keep — weekly is ample, since the
+cache only grows. Keep at least one copy **off the machine**: an archive
+sitting beside the cache it came from protects against neither a lost laptop
+nor a bad disk.
+
+Two things to avoid:
+
+- **Git LFS.** 1GB free, and it keeps every version of a file that changes
+  daily. It would be exhausted in weeks.
+- **Syncing the live `LLReclaim/data/` through iCloud or Dropbox.** A sync
+  firing while a fetch is writing can tear a parquet file. Archive first, then
+  sync the archive.
