@@ -34,13 +34,34 @@ NAME="bars-$(date +%Y-%m-%d)"
 die() { printf '  error: %s\n' "$*" >&2; exit 1; }
 say() { printf '  %s\n' "$*"; }
 
-# zstd is fast and parquet is already compressed, so the win is one file to
-# move rather than real size reduction. gzip is the fallback.
+# Compression for a NEW archive. zstd is fast and parquet is already
+# compressed, so the win is one file to move rather than real size reduction.
+# gzip is the fallback.
 if command -v zstd >/dev/null 2>&1; then
     EXT="tar.zst"; TARFLAG="--zstd"
 else
     EXT="tar.gz";  TARFLAG="-z"
 fi
+
+# Compression of an EXISTING archive, read from its name rather than from what
+# happens to be installed here.
+#
+# This is not the same question and conflating them was a bug. A .tar.zst
+# written on a machine with zstd, carried to one without it, was read back with
+# the gzip flag -- which fails with "not in gzip format", a message that points
+# at the archive when the archive is fine. Restoring on a second machine is the
+# whole point of this script, so that is precisely where it would have bitten.
+archive_flag() {
+    case "$1" in
+        *.tar.zst)
+            command -v zstd >/dev/null 2>&1 \
+                || die "$1 is zstd-compressed and zstd is not installed here. Install it (brew install zstd) -- the archive is fine."
+            printf -- '--zstd' ;;
+        *.tar.gz|*.tgz) printf -- '-z' ;;
+        *.tar)          printf -- '' ;;
+        *) die "unrecognised archive type: $1 (expected .tar.zst, .tar.gz or .tar)" ;;
+    esac
+}
 
 counts() {
     # interval -> file count, the cheap integrity check that catches a
@@ -102,10 +123,12 @@ cmd_verify() {
     local archive="${1:-}"
     [ -f "$archive" ] || die "usage: cache.sh verify <archive>"
     local manifest="${archive%%.tar.*}.manifest"
+    local flag
+    flag=$(archive_flag "$archive")
 
     say "reading $archive"
     local n
-    n=$(tar $TARFLAG -tf "$archive" | grep -c '\.parquet$' || true)
+    n=$(tar $flag -tf "$archive" | grep -c '\.parquet$' || true)
     say "parquet files in archive: $n"
 
     if [ -f "$manifest" ]; then
@@ -126,7 +149,7 @@ cmd_verify() {
     printf '  %s\n' "--------------------------------"
     local live_counts=""
     [ -d "$CACHE" ] && live_counts=$(counts "$CACHE")
-    tar $TARFLAG -tf "$archive" \
+    tar $flag -tf "$archive" \
         | grep '\.parquet$' \
         | awk -F/ '{print $3}' \
         | sort | uniq -c \
@@ -144,6 +167,8 @@ cmd_verify() {
 cmd_restore() {
     local archive="${1:-}"
     [ -f "$archive" ] || die "usage: cache.sh restore <archive>"
+    local flag
+    flag=$(archive_flag "$archive")
     if [ -d "$CACHE" ]; then
         say "A cache already exists at $CACHE"
         say "Restoring MERGES into it: same-named files are overwritten, others kept."
@@ -153,7 +178,7 @@ cmd_restore() {
         [ "$reply" = "RESTORE" ] || die "aborted"
     fi
     mkdir -p "$ROOT/LLReclaim"
-    tar $TARFLAG -xf "$archive" -C "$ROOT/LLReclaim"
+    tar $flag -xf "$archive" -C "$ROOT/LLReclaim"
     say "restored into $CACHE"
     echo
     cmd_status
