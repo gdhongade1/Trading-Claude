@@ -66,12 +66,60 @@ distance — is the signature of a price series whose drift over the holding
 period is too small to pay for the spread. There is no stop distance at which
 this combination of entry and 1% target turns positive.
 
-**What this does not say:** that the scanner is useless. The condition selects
-genuine strength (a 70.9% hit rate on a 1% move is not noise). What it says is
-that pairing it with a 1% target and a swing-low stop inverts the payoff. A
-profitable use of this signal needs the reward to exceed the risk — which means
-either a target well beyond 3%, or a stop far tighter than any swing low, which
-the table above shows does not survive the noise.
+### The 3% target, tested on its own
+
+Widening the target to 3% narrows the shortfall from 9 points to 2.5 — the best
+configuration found — but does not close it:
+
+| | 1% target | 3% target |
+|---|---|---|
+| trades | 21,901 | 14,126 |
+| win rate | 70.9% | 53.2% |
+| breakeven needed | 79.9% | 55.8% |
+| shortfall | −9.0 pts | **−2.5 pts** |
+| expectancy | −0.135R | **−0.099R** |
+| profit factor | 0.67 | 0.90 |
+| median hold | 5 bars | 13 bars |
+
+Both out-of-sample halves stay negative (−0.077R, −0.121R). Capping the stop
+fails here exactly as it does at 1% — 21.0% win rate at a 1% cap for −0.454R —
+and the shortfall narrows monotonically as the stop *widens* (6.8 → 2.5 points).
+Every lever points the same way: more room, less loss, never profit.
+
+### Why: the win rate is geometry, not prediction
+
+That pattern has one explanation, and it is testable. For a driftless random
+walk the chance of touching the target before the stop is `stop / (stop +
+target)` — pure geometry, no forecasting skill. Across 14 configurations
+spanning targets of 1–3% and stops of 0.84–3.28%:
+
+| target | filter | stop% | actual win% | coin-flip | edge |
+|---|---|---|---|---|---|
+| 1.0% | cap 1.0 | 0.84 | 42.3 | 45.7 | −3.4 |
+| 1.0% | cap 2.0 | 1.46 | 55.6 | 59.3 | −3.7 |
+| 1.0% | no cap | 2.87 | 70.9 | 74.2 | −3.3 |
+| 2.0% | no cap | 3.12 | 60.3 | 60.9 | −0.6 |
+| 3.0% | cap 1.0 | 0.85 | 21.0 | 22.1 | −1.1 |
+| 3.0% | cap 2.0 | 1.48 | 32.2 | 33.0 | −0.8 |
+| 3.0% | cap 4.0 | 2.33 | 43.5 | 43.7 | −0.2 |
+| 3.0% | no cap | 3.28 | 53.2 | 52.2 | +1.0 |
+
+**Mean deviation: −1.70 points.** The observed win rate tracks the coin-flip
+prediction everywhere, and sits slightly *below* it almost throughout. The
+70.9% hit rate at a 1% target was never evidence of a good signal — a 1% move
+is simply more likely than a 3% move before a 2.87% adverse one. Change the
+geometry and the win rate moves with it, exactly as arithmetic says it must.
+
+The model assumes continuous paths, which real bars violate — 16% of trades
+gapped through a level — so the fit being this tight is itself the finding.
+**On this evidence the entry condition carries no measurable directional edge
+over the horizon it is traded, and no (stop, target) pair rescues it.** What it
+selects is strength that has already happened; what it does not do is predict
+the next few percent.
+
+A profitable use would have to come from somewhere this test does not reach: a
+much longer horizon, a trailing rather than fixed exit, or the condition as a
+filter on top of a separate edge — not from retuning these two numbers.
 
 ## How it is built
 

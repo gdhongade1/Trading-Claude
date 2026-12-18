@@ -273,20 +273,34 @@ def main(argv=None) -> int:
 
 
 def verdict(row: dict) -> None:
-    """State the answer in one line, because a table invites wishful reading."""
+    """State the answer in one line, because a table invites wishful reading.
+
+    `edge` and `exp_r` can disagree: the breakeven uses the MEDIAN stop width
+    while expectancy weights every trade by its own. When they do, expectancy is
+    the one that decides — it is the money — and saying so is more useful than
+    picking whichever reads better.
+    """
     print()
-    if row["edge"] > 0 and row["exp_r"] > 0:
-        print(f"  Win rate {row['win']:.1f}% clears the {row['be']:.1f}% "
-              f"breakeven by {row['edge']:+.1f} points: "
-              f"{row['exp_r']:+.3f}R per trade over {row['n']} trades.")
-    else:
-        print(f"  Win rate {row['win']:.1f}% is BELOW the {row['be']:.1f}% "
-              f"this reward:risk needs ({row['edge']:+.1f} points): "
-              f"{row['exp_r']:+.3f}R per trade over {row['n']} trades.")
-        print("  A 1% target against a ~"
-              f"{row['risk']:.1f}% stop risks more than it makes, so the win "
-              "rate has to carry it. Try --compare for wider targets, or "
-              "--max-risk to take only the tighter setups.")
+    win, be, edge = row["win"], row["be"], row["edge"]
+    profitable = row["exp_r"] > 0
+    comparison = (f"Win rate {win:.1f}% "
+                  f"{'clears' if edge > 0 else 'is below'} the {be:.1f}% "
+                  f"a median-width stop needs ({edge:+.1f} points)")
+    print(f"  {comparison}: {row['exp_r']:+.3f}R per trade "
+          f"over {row['n']} trades.")
+
+    if edge > 0 and not profitable:
+        print("  The two disagree because the breakeven uses the median stop "
+              "and expectancy uses each trade's own: the losers here are the "
+              "wider-stopped trades, so expectancy decides and it is negative.")
+    if profitable:
+        return
+
+    target_pct = float(row["target"].removeprefix("pct"))
+    print(f"  A {target_pct:.1f}% target against a ~{row['risk']:.1f}% stop "
+          f"is {target_pct / row['risk']:.2f}R before costs, so the win "
+          "rate has to carry it. Try --compare for wider targets, or "
+          "--max-risk to take only the tighter setups.")
 
 
 if __name__ == "__main__":
