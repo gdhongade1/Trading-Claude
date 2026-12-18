@@ -1,0 +1,695 @@
+{
+  "updated_at": "2026-09-24T16:47:47",
+  "entries": {
+    "GLAND PHARMA": {
+      "stock": "Gland Pharma Ltd.",
+      "symbol": "GLAND.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-04",
+      "last_signal": "2026-09-04",
+      "signal_count": 1,
+      "last_value_inr": 254394000.0,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-04",
+          "value": 8601343800.0,
+          "note": "KOTAK bought Rs 860.13 cr"
+        }
+      ]
+    },
+    "EPL": {
+      "stock": "EPL Ltd.",
+      "symbol": "EPL.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-01",
+      "last_signal": "2026-09-01",
+      "signal_count": 1,
+      "last_value_inr": 399937931.4,
+      "grade": "A",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-01",
+          "value": 3450727788.4199996,
+          "note": "QUANT bought Rs 345.07 cr"
+        }
+      ]
+    },
+    "CORONA REMEDIES": {
+      "stock": "Corona Remedies Ltd.",
+      "symbol": "CORONA.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-10",
+      "last_signal": "2026-09-10",
+      "signal_count": 1,
+      "last_value_inr": 15743618460.0,
+      "grade": "B",
+      "note": "",
+      "updated_at": "2026-09-12T14:41:13",
+      "history": [
+        {
+          "date": "2026-09-10",
+          "value": 3157000000.0,
+          "note": "SBI bought Rs 315.70 cr"
+        }
+      ]
+    },
+    "MEESHO": {
+      "stock": "Meesho Ltd.",
+      "symbol": "MEESHO.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-03",
+      "last_signal": "2026-09-23",
+      "signal_count": 2,
+      "last_value_inr": 250000146.0,
+      "grade": "A",
+      "note": "",
+      "updated_at": "2026-09-24T16:31:29",
+      "history": [
+        {
+          "date": "2026-09-03",
+          "value": 3146075000.0,
+          "note": "FRANKLIN TEMPLETON bought Rs 314.61 cr"
+        },
+        {
+          "date": "2026-09-23",
+          "value": 3075271004.0,
+          "note": "GIC SINGAPORE bought Rs 307.53 cr"
+        }
+      ]
+    },
+    "BIOCON": {
+      "stock": "Biocon Ltd.",
+      "symbol": "BIOCON.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-09",
+      "last_signal": "2026-09-09",
+      "signal_count": 1,
+      "last_value_inr": 250250770.0,
+      "grade": "A",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-09",
+          "value": 3100469680.0,
+          "note": "ICICI PRUDENTIAL bought Rs 310.05 cr"
+        }
+      ]
+    },
+    "PINE LABS": {
+      "stock": "Pine Labs Ltd.",
+      "symbol": "PINELABS.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-02",
+      "last_signal": "2026-09-18",
+      "signal_count": 4,
+      "last_value_inr": 3216892645.6499996,
+      "grade": "A",
+      "note": "",
+      "updated_at": "2026-09-21T16:20:13",
+      "history": [
+        {
+          "date": "2026-09-02",
+          "value": 1599999967.5,
+          "note": "ICICI PRUDENTIAL bought Rs 160.00 cr"
+        },
+        {
+          "date": "2026-09-11",
+          "value": 7241039434.95,
+          "note": "deep dive A / REJECT"
+        },
+        {
+          "date": "2026-09-02",
+          "value": 1599999967.5,
+          "note": "ICICI PRUDENTIAL bought Rs 160.00 cr"
+        },
+        {
+          "date": "2026-09-18",
+          "value": 3216892645.6499996,
+          "note": "VANGUARD bought Rs 321.69 cr"
+        }
+      ]
+    },
+    "NEXUS SELECT TRUST REIT": {
+      "stock": "Nexus Select Trust REIT",
+      "symbol": "NXST.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-04",
+      "last_signal": "2026-09-04",
+      "signal_count": 1,
+      "last_value_inr": 1229204436.0,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-04",
+          "value": 1229204436.0,
+          "note": "WHITEOAK bought Rs 122.92 cr"
+        }
+      ]
+    },
+    "SBFC FINANCE": {
+      "stock": "SBFC Finance Ltd.",
+      "symbol": "SBFC.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-01",
+      "last_signal": "2026-09-01",
+      "signal_count": 1,
+      "last_value_inr": 737300000.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-01",
+          "value": 737300000.0,
+          "note": "HDFC bought Rs 73.73 cr"
+        }
+      ]
+    },
+    "CLEAN MAX ENVIRO ENERGY SOLUTIONS": {
+      "stock": "Clean Max Enviro Energy Solutions Ltd.",
+      "symbol": "CLEANMAX.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-03",
+      "last_signal": "2026-09-03",
+      "signal_count": 1,
+      "last_value_inr": 250001180.0,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-03",
+          "value": 621571700.0,
+          "note": "ICICI PRUDENTIAL bought Rs 62.16 cr"
+        }
+      ]
+    },
+    "TATA TECHNOLOGIES": {
+      "stock": "Tata Technologies Ltd.",
+      "symbol": "TATATECH.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-04",
+      "last_signal": "2026-09-04",
+      "signal_count": 1,
+      "last_value_inr": 314000000.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-04",
+          "value": 612300000.0,
+          "note": "KOTAK bought Rs 61.23 cr"
+        }
+      ]
+    },
+    "SPECTRUM ELECTRICAL INDUSTRIES": {
+      "stock": "Spectrum Electrical Industries Ltd.",
+      "symbol": "SPECTRUM.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-10",
+      "last_signal": "2026-09-10",
+      "signal_count": 1,
+      "last_value_inr": 304865000.0,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-11T21:08:16",
+      "history": [
+        {
+          "date": "2026-09-10",
+          "value": 304865000.0,
+          "note": "MOTILAL OSWAL bought Rs 30.49 cr"
+        }
+      ]
+    },
+    "HEG": {
+      "stock": "HEG Ltd.",
+      "symbol": "HEG.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-07",
+      "last_signal": "2026-09-07",
+      "signal_count": 1,
+      "last_value_inr": 264400038.20999998,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-15T12:40:26",
+      "history": [
+        {
+          "date": "2026-09-07",
+          "value": 264400038.20999998,
+          "note": "HDFC bought Rs 26.44 cr"
+        }
+      ]
+    },
+    "CLEAN MAX ENVIRO ENERGY": {
+      "stock": "Clean Max Enviro Energy",
+      "symbol": "CLEANMAX.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-03",
+      "last_signal": "2026-09-03",
+      "signal_count": 1,
+      "last_value_inr": 1993146940.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-12T14:45:42",
+      "history": [
+        {
+          "date": "2026-09-03",
+          "value": 1993146940.0,
+          "note": "deep dive D / WAIT"
+        }
+      ]
+    },
+    "NEXUS SELECT TRUST": {
+      "stock": "Nexus Select Trust",
+      "symbol": "NXST-RR.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-04",
+      "last_signal": "2026-09-04",
+      "signal_count": 1,
+      "last_value_inr": 1229204436.0,
+      "grade": "B",
+      "note": "",
+      "updated_at": "2026-09-12T14:45:44",
+      "history": [
+        {
+          "date": "2026-09-04",
+          "value": 1229204436.0,
+          "note": "deep dive B / WAIT"
+        }
+      ]
+    },
+    "SPECTRUM ELECTRICAL": {
+      "stock": "Spectrum Electrical",
+      "symbol": "SPECTRUM.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-10",
+      "last_signal": "2026-09-10",
+      "signal_count": 1,
+      "last_value_inr": 304865000.0,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-12T14:45:45",
+      "history": [
+        {
+          "date": "2026-09-10",
+          "value": 304865000.0,
+          "note": "deep dive C / WAIT"
+        }
+      ]
+    },
+    "THYROCARE TECH": {
+      "stock": "Thyrocare Tech",
+      "symbol": "THYROCARE.NS",
+      "status": "NEW",
+      "first_seen": "2026-08-13",
+      "last_signal": "2026-08-13",
+      "signal_count": 1,
+      "last_value_inr": 6650026656.0,
+      "grade": "A",
+      "note": "",
+      "updated_at": "2026-09-15T11:59:33",
+      "history": [
+        {
+          "date": "2026-08-13",
+          "value": 6650026656.0,
+          "note": "deep dive A / REJECT"
+        }
+      ]
+    },
+    "KWALITY WALLS": {
+      "stock": "Kwality Walls",
+      "symbol": "KWIL.NS",
+      "status": "NEW",
+      "first_seen": "2026-05-14",
+      "last_signal": "2026-08-21",
+      "signal_count": 2,
+      "last_value_inr": 0.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-15T22:45:26",
+      "history": [
+        {
+          "date": "2026-05-14",
+          "value": 0.0,
+          "note": "insider only / NEUTRAL"
+        },
+        {
+          "date": "2026-08-21",
+          "value": 0.0,
+          "note": "deep dive D / NO_DATA"
+        }
+      ]
+    },
+    "NATIONAL ALUMINIUM": {
+      "stock": "National Aluminium",
+      "symbol": "NATIONALUM.NS",
+      "status": "NEW",
+      "first_seen": "2026-05-29",
+      "last_signal": "2026-05-29",
+      "signal_count": 1,
+      "last_value_inr": 0.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-15T22:56:34",
+      "history": [
+        {
+          "date": "2026-05-29",
+          "value": 0.0,
+          "note": "deep dive D / NO_DATA"
+        }
+      ]
+    },
+    "AWL AGRI BUSINESS": {
+      "stock": "Awl Agri Business",
+      "symbol": "AWL.NS",
+      "status": "NEW",
+      "first_seen": "2026-07-02",
+      "last_signal": "2026-07-02",
+      "signal_count": 1,
+      "last_value_inr": 2341300000.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-15T22:59:37",
+      "history": [
+        {
+          "date": "2026-07-02",
+          "value": 2341300000.0,
+          "note": "deep dive D / WAIT"
+        }
+      ]
+    },
+    "RATNAVEER PRECISION": {
+      "stock": "Ratnaveer Precision",
+      "symbol": "RATNAVEER.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-15",
+      "last_signal": "2026-09-15",
+      "signal_count": 1,
+      "last_value_inr": 0.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-15T23:06:03",
+      "history": [
+        {
+          "date": "2026-09-15",
+          "value": 0.0,
+          "note": "deep dive D / NO_DATA"
+        }
+      ]
+    },
+    "WELSPUN ENTERPRISES": {
+      "stock": "Welspun Enterprises Ltd.",
+      "symbol": "WELENT.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-15",
+      "last_signal": "2026-09-15",
+      "signal_count": 1,
+      "last_value_inr": 1471554000.0,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-15T23:11:57",
+      "history": [
+        {
+          "date": "2026-09-15",
+          "value": 1471554000.0,
+          "note": "FIDELITY bought Rs 147.16 cr"
+        }
+      ]
+    },
+    "KANOHAR ELECTRICALS": {
+      "stock": "Kanohar Electricals Ltd.",
+      "symbol": "KANOHAR.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-16",
+      "last_signal": "2026-09-16",
+      "signal_count": 1,
+      "last_value_inr": 352151381.68,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-17T10:36:15",
+      "history": [
+        {
+          "date": "2026-09-16",
+          "value": 352151381.68,
+          "note": "GROWW MUTUAL FUND bought Rs 35.22 cr"
+        }
+      ]
+    },
+    "ENTERO HEALTHCARE SOLUTIONS": {
+      "stock": "Entero Healthcare Solutions Ltd.",
+      "symbol": "ENTERO.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-18",
+      "last_signal": "2026-09-18",
+      "signal_count": 1,
+      "last_value_inr": 2356050000.0,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-19T16:03:22",
+      "history": [
+        {
+          "date": "2026-09-18",
+          "value": 2356050000.0,
+          "note": "HDFC bought Rs 235.60 cr"
+        }
+      ]
+    },
+    "AVALON TECHNOLOGIES": {
+      "stock": "Avalon Technologies Ltd.",
+      "symbol": "AVALON.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-18",
+      "last_signal": "2026-09-18",
+      "signal_count": 1,
+      "last_value_inr": 1774506627.63,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-19T16:03:22",
+      "history": [
+        {
+          "date": "2026-09-18",
+          "value": 1774506627.63,
+          "note": "VANGUARD bought Rs 177.45 cr"
+        }
+      ]
+    },
+    "SKF INDIA INDUSTRIAL": {
+      "stock": "SKF India (Industrial) Ltd.",
+      "symbol": "SKFINDUS.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-18",
+      "last_signal": "2026-09-18",
+      "signal_count": 1,
+      "last_value_inr": 1538149425.1999998,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-19T16:03:22",
+      "history": [
+        {
+          "date": "2026-09-18",
+          "value": 1538149425.1999998,
+          "note": "VANGUARD bought Rs 153.81 cr"
+        }
+      ]
+    },
+    "SJS ENTERPRISES": {
+      "stock": "SJS Enterprises Ltd.",
+      "symbol": "SJS.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-18",
+      "last_signal": "2026-09-18",
+      "signal_count": 1,
+      "last_value_inr": 962669026.8000001,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-19T16:03:22",
+      "history": [
+        {
+          "date": "2026-09-18",
+          "value": 962669026.8000001,
+          "note": "VANGUARD bought Rs 96.27 cr"
+        }
+      ]
+    },
+    "ANUPAM RASAYAN INDIA": {
+      "stock": "Anupam Rasayan India Ltd.",
+      "symbol": "ANURAS.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-21",
+      "last_signal": "2026-09-21",
+      "signal_count": 1,
+      "last_value_inr": 1048500000.0,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-23T10:33:33",
+      "history": [
+        {
+          "date": "2026-09-21",
+          "value": 1048500000.0,
+          "note": "360 ONE bought Rs 104.85 cr"
+        }
+      ]
+    },
+    "WELSPUN LIVING": {
+      "stock": "Welspun Living Ltd.",
+      "symbol": "WELSPUNLIV.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 8049881077.0,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-24T16:47:47",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 7570791613.0,
+          "note": "FIDELITY bought Rs 757.08 cr"
+        }
+      ]
+    },
+    "ESCORTS KUBOTA": {
+      "stock": "Escorts Kubota Ltd.",
+      "symbol": "ESCORTS.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 3616978288.0,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-24T16:47:46",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 3616978288.0,
+          "note": "NIPPON INDIA bought Rs 361.70 cr"
+        }
+      ]
+    },
+    "MOLBIO DIAGNOSTICS": {
+      "stock": "Molbio Diagnostics Ltd.",
+      "symbol": "MOLBIO.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 3616250000.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-24T16:47:46",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 3616250000.0,
+          "note": "KOTAK bought Rs 361.62 cr"
+        }
+      ]
+    },
+    "ALLIED BLENDERS AND DISTILLERS": {
+      "stock": "Allied Blenders & Distillers Ltd.",
+      "symbol": "ABDL.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 977226900.0,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-24T16:31:29",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 2210471250.0,
+          "note": "SBI bought Rs 221.05 cr"
+        }
+      ]
+    },
+    "OPTIEMUS INFRACOM": {
+      "stock": "Optiemus Infracom Ltd.",
+      "symbol": "OPTIEMUS.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 1443081479.6799998,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-24T16:47:47",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 1443081479.6799998,
+          "note": "BANK OF INDIA MUTUAL FUND bought Rs 144.31 cr"
+        }
+      ]
+    },
+    "MARINE ELECTRICALS INDIA": {
+      "stock": "Marine Electricals (India) Ltd.",
+      "symbol": "MARINE.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 456145498.27000004,
+      "grade": "",
+      "note": "",
+      "updated_at": "2026-09-24T16:31:29",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 456145498.27000004,
+          "note": "SBI bought Rs 45.61 cr"
+        }
+      ]
+    },
+    "ALLIED BLENDERS": {
+      "stock": "Allied Blenders",
+      "symbol": "ABDL.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 3187698150.0,
+      "grade": "D",
+      "note": "",
+      "updated_at": "2026-09-24T16:47:45",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 3187698150.0,
+          "note": "deep dive D / WAIT"
+        }
+      ]
+    },
+    "MARINE ELECTRICALS": {
+      "stock": "Marine Electricals",
+      "symbol": "MARINE.NS",
+      "status": "NEW",
+      "first_seen": "2026-09-23",
+      "last_signal": "2026-09-23",
+      "signal_count": 1,
+      "last_value_inr": 456145498.27000004,
+      "grade": "C",
+      "note": "",
+      "updated_at": "2026-09-24T16:47:46",
+      "history": [
+        {
+          "date": "2026-09-23",
+          "value": 456145498.27000004,
+          "note": "deep dive C / WAIT"
+        }
+      ]
+    }
+  }
+}

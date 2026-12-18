@@ -1,0 +1,331 @@
+# Tiered institution map.
+#
+# TIER MEANING
+#   CONVICTION : real balance-sheet buyers (domestic MF/insurance, sovereign,
+#                long-only FII vehicles). ONLY these drive cost basis and levels.
+#   AGENCY     : broker / arbitrage / ODI / P-note desks. They hold against a
+#                derivative for somebody else. Informative, never conviction.
+#   HEDGE      : hedge funds and master funds. Fast money, reported separately.
+#   EXIT       : PE / VC / pre-IPO holders. Supply side; signals overhang.
+#   PROMOTER   : promoter, founder, director, family vehicles.
+#   OTHER      : unclassified.
+#
+# tier_rules are evaluated IN ORDER, first match wins. Patterns are regex,
+# applied to the normalised (uppercased, punctuation-stripped) client name.
+
+tier_rules:
+  - tier: PROMOTER
+    patterns:
+      - '\bPROMOTER\b'
+      - '\bHUF\b'
+      - '\bFAMILY TRUST\b'
+      - '\bFOUNDER\b'
+      - '\bDIRECTOR\b'
+
+  - tier: EXIT
+    patterns:
+      - 'PEAK XV'
+      - 'SEQUOIA'
+      - 'ELEVATION CAPITAL'
+      - 'SOFTBANK'
+      - '\bSVF\b'
+      - 'VISION FUND'
+      - 'TIGER GLOBAL'
+      - 'INTERNET FUND'
+      - 'ACCEL INDIA'
+      - 'LIGHTSPEED'
+      - 'MATRIX PARTNERS'
+      - 'NEXUS VENTURE'
+      - 'Y COMBINATOR'
+      - '\bYCS\d*\b'
+      - 'PROSUS'
+      - 'NASPERS'
+      - 'WESTBRIDGE'
+      - 'STEADVIEW'
+      - 'FALCON EDGE'
+      - 'ALPHA WAVE'
+      - '\bVENTURES?\b'
+      - 'GROWTH PARTNERS'
+      - 'PRE ?IPO'
+
+  - tier: CONVICTION
+    patterns:
+      - 'MUTUAL FUND'
+      - '\bMF\b'
+      - 'LIFE INSURANCE'
+      - 'GENERAL INSURANCE'
+      - '\bASSURANCE\b'
+      - '\bPENSION\b'
+      - 'PROVIDENT FUND'
+      - 'SUPERANNUATION'
+      - 'INVESTMENT FUNDS'
+      - 'INVESTMENT TRUST'
+      - '\bSICAV\b'
+      - '\bUCITS\b'
+      - '\bICAV\b'
+      - 'INDEX FUND'
+      - 'EMERGING MARKETS .*FUND'
+      - 'GOVERNMENT OF SINGAPORE'
+      - 'MONETARY AUTHORITY OF SINGAPORE'
+      - 'NORGES BANK'
+      - 'ABU DHABI INVESTMENT AUTHORITY'
+      - 'KUWAIT INVESTMENT AUTHORITY'
+      - 'GOVERNMENT PENSION FUND'
+      - 'LIFE INSURANCE CORPORATION'
+      - '\bNPS TRUST\b'
+
+  - tier: AGENCY
+    patterns:
+      - '\bARBITRAGE\b'
+      - '\bODI\b'
+      - 'GLOBAL MARKETS'
+      - 'BANK EUROPE'
+      - 'SOCIETE GENERALE'
+      - 'BNP PARIBAS'
+      - 'CITIGROUP'
+      - 'GOLDMAN SACHS'
+      - 'MORGAN STANLEY'
+      - 'MERRILL LYNCH'
+      - '\bBOFA\b'
+      - 'J ?P ?MORGAN'
+      - 'BARCLAYS'
+      - '\bUBS\b'
+      - 'NOMURA'
+      - 'MACQUARIE'
+      - '\bCLSA\b'
+      - 'DEUTSCHE BANK'
+      - 'STANDARD CHARTERED'
+      - 'HSBC BANK'
+      - 'COPTHALL'
+      - 'COMMERZBANK'
+
+  - tier: STRATEGIC
+    patterns:
+      - '\bMYLAN\b'
+      - '\bVIATRIS\b'
+      - '\bFOSUN\b'
+      - 'ACTIV PINE'
+      - '\bHOLDINGS?\b'
+      - '\bINC\b'
+      - '\bLLP\b'
+      - 'ENTERPRISES'
+
+  - tier: HEDGE
+    patterns:
+      - 'MASTER FUND'
+      - 'OFFSHORE FUND'
+      - 'CAPITAL MANAGEMENT'
+      - 'CAPITAL PARTNERS'
+      - '\bLP$'
+      - 'MULTI ?STRATEGY'
+      - 'OPPORTUNIT(Y|IES) FUND'
+
+# Fund families roll many legal vehicles into one economic actor.
+# default_tier is applied only when no tier_rule matched.
+families:
+  - name: FIDELITY
+    default_tier: CONVICTION
+    patterns: ['FIDELITY', 'FID FDI', '\bFIAM\b', 'FGTFEBPFIAM', '\bFMR\b']
+  - name: ICICI PRUDENTIAL
+    default_tier: CONVICTION
+    patterns: ['ICICI']
+  - name: SBI
+    default_tier: CONVICTION
+    patterns: ['\bSBI\b', 'STATE BANK OF INDIA']
+  - name: HDFC
+    default_tier: CONVICTION
+    patterns: ['\bHDFC\b']
+  - name: KOTAK
+    default_tier: CONVICTION
+    patterns: ['KOTAK']
+  - name: AXIS
+    default_tier: CONVICTION
+    patterns: ['\bAXIS\b']
+  - name: NIPPON INDIA
+    default_tier: CONVICTION
+    patterns: ['NIPPON', 'RELIANCE CAPITAL ASSET']
+  - name: ADITYA BIRLA SUN LIFE
+    default_tier: CONVICTION
+    patterns: ['ADITYA BIRLA', '\bABSL\b', 'BIRLA SUN LIFE']
+  - name: FRANKLIN TEMPLETON
+    default_tier: CONVICTION
+    patterns: ['FRANKLIN', 'TEMPLETON']
+  - name: MIRAE ASSET
+    default_tier: CONVICTION
+    patterns: ['MIRAE']
+  - name: UTI
+    default_tier: CONVICTION
+    patterns: ['\bUTI\b']
+  - name: TATA
+    default_tier: CONVICTION
+    patterns: ['TATA (MUTUAL|MF|AIA|ASSET)']
+  - name: CANARA ROBECO
+    default_tier: CONVICTION
+    patterns: ['CANARA']
+  - name: MOTILAL OSWAL
+    default_tier: CONVICTION
+    patterns: ['MOTILAL']
+  - name: EDELWEISS
+    default_tier: CONVICTION
+    patterns: ['EDELWEISS']
+  - name: BANDHAN
+    default_tier: CONVICTION
+    patterns: ['BANDHAN', 'IDFC (MUTUAL|MF)']
+  - name: INVESCO
+    default_tier: CONVICTION
+    patterns: ['INVESCO']
+  - name: DSP
+    default_tier: CONVICTION
+    patterns: ['\bDSP\b']
+  - name: PPFAS
+    default_tier: CONVICTION
+    patterns: ['PPFAS', 'PARAG PARIKH']
+  - name: QUANT
+    default_tier: CONVICTION
+    patterns: ['QUANT (MUTUAL|MF)']
+  - name: 360 ONE
+    default_tier: CONVICTION
+    patterns: ['360 ?ONE', '\bIIFL\b']
+  - name: LIC
+    default_tier: CONVICTION
+    patterns: ['LIFE INSURANCE CORPORATION', '\bLIC\b']
+  # Bajaj Allianz Life was renamed Bajaj Life Insurance; both spellings appear
+  # in the same sheet. Grouped at the promoter-group level, as ICICI is.
+  - name: BAJAJ
+    default_tier: CONVICTION
+    patterns: ['BAJAJ ALLIANZ', 'BAJAJ LIFE', 'BAJAJ FINSERV', 'BAJAJ (MUTUAL|MF)']
+  - name: SUNDARAM
+    default_tier: CONVICTION
+    patterns: ['SUNDARAM (MUTUAL|MF|ASSET|ALTERNATE)']
+  - name: JM FINANCIAL
+    default_tier: CONVICTION
+    patterns: ['\bJM FINANCIAL\b']
+  - name: PSP INVESTMENTS
+    default_tier: CONVICTION
+    patterns: ['PUBLIC SECTOR PENSION INVESTMENT']
+  - name: HSBC
+    default_tier: CONVICTION
+    patterns: ['HSBC']
+  - name: WHITEOAK
+    default_tier: CONVICTION
+    patterns: ['WHITEOAK', 'ASHOKA']
+  - name: EASTSPRING
+    default_tier: CONVICTION
+    patterns: ['EASTSPRING']
+  # Must precede MANULIFE: Mahindra Manulife MF is an Indian AMC, a different
+  # investor from Manulife's own FII vehicles, and first match wins.
+  - name: MAHINDRA MANULIFE
+    default_tier: CONVICTION
+    patterns: ['MAHINDRA MANULIFE', 'MAHINDRA (MUTUAL|MF)\b']
+  - name: MANULIFE
+    default_tier: CONVICTION
+    patterns: ['MANULIFE']
+  - name: JUPITER
+    default_tier: CONVICTION
+    patterns: ['JUPITER']
+  - name: GQG PARTNERS
+    default_tier: CONVICTION
+    patterns: ['\bGQG\b']
+  - name: VANGUARD
+    default_tier: CONVICTION
+    patterns: ['VANGUARD']
+  - name: BLACKROCK
+    default_tier: CONVICTION
+    patterns: ['BLACKROCK', 'ISHARES']
+  - name: NORGES BANK
+    default_tier: CONVICTION
+    patterns: ['NORGES']
+  - name: GIC SINGAPORE
+    default_tier: CONVICTION
+    patterns: ['GOVERNMENT OF SINGAPORE', '\bGIC (PTE|PRIVATE)']
+  - name: MAS SINGAPORE
+    default_tier: CONVICTION
+    patterns: ['MONETARY AUTHORITY OF SINGAPORE']
+  - name: ADIA
+    default_tier: CONVICTION
+    patterns: ['ABU DHABI INVESTMENT AUTHORITY']
+  - name: KIA
+    default_tier: CONVICTION
+    patterns: ['KUWAIT INVESTMENT AUTHORITY']
+  - name: ABAKKUS
+    default_tier: CONVICTION
+    patterns: ['ABAKKUS']
+  - name: SOCIETE GENERALE
+    default_tier: AGENCY
+    patterns: ['SOCIETE GENERALE']
+  - name: BNP PARIBAS
+    default_tier: AGENCY
+    patterns: ['BNP PARIBAS']
+  - name: CITIGROUP
+    default_tier: AGENCY
+    patterns: ['CITIGROUP', 'CITIBANK']
+  - name: GOLDMAN SACHS
+    default_tier: AGENCY
+    patterns: ['GOLDMAN SACHS']
+  - name: MORGAN STANLEY
+    default_tier: AGENCY
+    patterns: ['MORGAN STANLEY']
+  - name: BOFA MERRILL
+    default_tier: AGENCY
+    patterns: ['MERRILL LYNCH', '\bBOFA\b']
+  - name: GHISALLO
+    default_tier: HEDGE
+    patterns: ['GHISALLO']
+  - name: PEAK XV
+    default_tier: EXIT
+    patterns: ['PEAK XV', 'SEQUOIA']
+  - name: ELEVATION CAPITAL
+    default_tier: EXIT
+    patterns: ['ELEVATION CAPITAL']
+  - name: SOFTBANK
+    default_tier: EXIT
+    patterns: ['SOFTBANK', '\bSVF\b', 'MEERKAT']
+  - name: Y COMBINATOR
+    default_tier: EXIT
+    patterns: ['Y COMBINATOR', '\bYCS\d*\b']
+  - name: TIGER GLOBAL
+    default_tier: EXIT
+    patterns: ['TIGER GLOBAL', 'INTERNET FUND']
+  - name: MYLAN / VIATRIS
+    default_tier: STRATEGIC
+    patterns: ['\bMYLAN\b', '\bVIATRIS\b']
+  - name: ACTIV PINE
+    default_tier: STRATEGIC
+    patterns: ['ACTIV PINE']
+
+# Stock-specific promoter / controlling shareholders.
+#
+# Promoter status cannot be inferred from a name — "Fosun Pharma Industrial Pte
+# Ltd" reads like any other corporate until you know it controls Gland Pharma.
+# The bulk-deal feed carries no Client Category column, so declare them here and
+# any matching row for that stock is tiered PROMOTER, which vetoes long setups.
+#
+# Key: the normalised stock name (uppercase, no Ltd/Limited). Value: regex list.
+promoters:
+  GLAND PHARMA: ['FOSUN']
+  BIOCON: ['KIRAN MAZUMDAR', 'GLENTEC', 'BIOCON LIMITED']
+  MEESHO: []
+
+# Literal spelling repairs seen in exchange feeds, applied before matching.
+typo_fixes:
+  'MATUAL': 'MUTUAL'
+  'INSURANCECOMPANY': 'INSURANCE COMPANY'
+  'MUTUALFUND': 'MUTUAL FUND'
+  'PVTLTD': 'PVT LTD'
+  'LIMITED\.': 'LIMITED'
+
+# Legal-form noise stripped when building the canonical name.
+strip_suffixes:
+  - 'PRIVATE LIMITED'
+  - 'PVT LTD'
+  - 'LIMITED'
+  - '\bLTD\b'
+  - '\bLLC\b'
+  - '\bLLP\b'
+  - '\bPLC\b'
+  - '\bPTE\b'
+  - '\bINC\b'
+  - '\bSE\b'
+  - '\bNV\b'
+  - '\bSA\b'
+  - '\bAG\b'

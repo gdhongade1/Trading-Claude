@@ -1,0 +1,645 @@
+# LLReclaim settings.
+#
+# Nothing in the strategy is hardcoded in Python. Every rule the prose left open
+# is a knob here, so the backtest can answer it instead of the author guessing.
+# The SHA of this file is stamped into every report.
+
+paths:
+  data: data
+  cache: data/bars
+  reports: reports
+
+# Named bundles of overrides, applied by `--preset <name>`. An explicit --set
+# still wins, so a preset is a starting point rather than a lock.
+#
+# These exist because holding period changes several settings at once and
+# getting one wrong changes the answer quietly: a daily strategy taxed at
+# intraday rates, or one whose setups are killed at 15:15 every evening, will
+# produce a confident and completely wrong report.
+presets:
+  intraday:                             # 5m / 15m, flat by the bell
+    strategy.allow_overnight_carry: false
+    session.squareoff_bar_open: "15:15"
+    session.entry_cutoff: "14:30"
+    costs.profile: intraday
+    risk.max_risk_pct: 2.0
+
+  swing:                                # 60m, held overnight
+    strategy.allow_overnight_carry: true
+    session.squareoff_bar_open: null
+    session.entry_cutoff: null
+    costs.profile: delivery
+    risk.max_risk_pct: 8.0
+    risk.max_hold_bars: 30
+
+  forex:                                # 24/5 spot FX — no bell to square off
+    strategy.allow_overnight_carry: true
+    session.squareoff_bar_open: null
+    session.entry_cutoff: null
+    costs.profile: forex
+    # EURUSD trades near 1.08. The equity floor of Rs 50 would reject every
+    # single FX bar as a penny stock, and the run would report zero trades
+    # as though the strategy never signalled.
+    backtest.min_price_inr: 0.0
+    # FX ranges are far tighter than equity ranges: a 60m inside bar on
+    # EURUSD spans maybe 0.1%, so the equity floor of 0.15% would reject
+    # nearly every setup.
+    risk.min_risk_pct: 0.01
+    risk.max_risk_pct: 3.0
+    # No session close, so a time cap is the only thing ending a stalled
+    # trade. 24 hourly bars is about one trading day.
+    risk.max_hold_bars: 24
+    # A 24-hour market has no meaningful "session", so an inside bar that
+    # straddles midnight is perfectly real.
+    inside_bar.require_same_session: false
+
+  # --- Higher timeframes -------------------------------------------------
+  # Same pattern, same engine, longer bars: `--interval W` or `--interval M`.
+  # These presets exist because the LL candle's low sits FURTHER below entry
+  # the longer the bar, and a daily risk cap silently rejects nearly every
+  # higher-timeframe setup. Measured stop distance for this pattern:
+  #
+  #            median    p90     p99
+  #   daily      5.6%   10.5%   20.3%
+  #   weekly    12.8%   24.5%   45.0%
+  #   monthly   28.3%   59.6%   64.1%
+  #
+  # The caps below are set just past each timeframe's p90, so the ordinary
+  # setup is takeable and only the genuinely wild ones are refused.
+  weekly:                               # 1wk, held for weeks
+    strategy.allow_overnight_carry: true
+    session.squareoff_bar_open: null
+    session.entry_cutoff: null
+    costs.profile: delivery
+    risk.max_risk_pct: 35.0
+    risk.target_r: 2.0
+    risk.max_hold_bars: 0
+    # Off for weekly and monthly: the S/R book is built from DAILY and WEEKLY
+    # pivots, which are at or below the execution timeframe here rather than
+    # above it. It would be reading support from a faster chart than the one
+    # being traded.
+    levels.enabled: false
+    # One year of weekly bars before the engine may emit anything.
+    backtest.warmup_bars: 52
+
+  monthly:                              # 1mo, held for months
+    strategy.allow_overnight_carry: true
+    session.squareoff_bar_open: null
+    session.entry_cutoff: null
+    costs.profile: delivery
+    # A monthly LL candle's low is often 30-60% below entry. This is not a
+    # loose cap, it is the honest one for the timeframe — and it means
+    # position size per trade is small, which is the point.
+    risk.max_risk_pct: 70.0
+    risk.target_r: 2.0
+    risk.max_hold_bars: 0
+    levels.enabled: false
+    # Three years of monthly bars. Median history is 231 bars, so a larger
+    # warmup would spend most of the series before trading.
+    backtest.warmup_bars: 36
+
+  daily:                                # 1d, held until stop or target
+    strategy.allow_overnight_carry: true
+    session.squareoff_bar_open: null
+    session.entry_cutoff: null
+    costs.profile: delivery
+    # A daily LL candle's low often sits 3-8% below entry. The intraday cap of
+    # 2% would silently reject almost every setup and report a tiny, biased
+    # sample as though it were the strategy.
+    risk.max_risk_pct: 15.0
+    risk.target_r: 2.0
+    risk.max_hold_bars: 0
+    # S/R proximity is part of how this setup is read, so it is on for daily
+    # work. It costs a weekly+daily load per symbol.
+    levels.enabled: true
+
+universe:
+  # Nifty 500. Switching here from nifty200 roughly DOUBLES the raw signal
+  # count and tightens every significance figure — but it is not a free
+  # upgrade, and which trend filter you pair it with now matters more than it
+  # did. Measured, daily, long, 2012-2026 (portfolio of 5):
+  #
+  #   filter             nifty200 exp/t        nifty500 exp/t       cost%
+  #   swing_structure    +0.147 / +2.37        +0.228 / +4.11       17.3   <- best
+  #   weekly_daily       +0.145 / +2.54        +0.048 / +0.93       48.7   <- broke
+  #   htf_daily          +0.121 / +1.94        +0.088 / +1.51       39.1
+  #   none               +0.093 / +1.57        +0.138 / +2.29       28.0
+  #
+  # The wider universe adds 296 smaller names. `swing_structure` demands a
+  # genuine structural downtrend and so keeps finding large, clean moves
+  # there — its cost share FALLS to 17.3%. The weekly+daily screen instead
+  # drags in small names whose moves are too thin to carry the delivery toll,
+  # and its cost share nearly DOUBLES to 48.7%, taking the edge with it.
+  default: nifty500
+  # NSE publishes constituent CSVs here. `llr.py universe --refresh` pulls this
+  # and rewrites config/universe.yaml; the checked-in list is the offline fallback.
+  nse_csv_url: https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv
+  yahoo_suffix: .NS
+
+data:
+  # yfinance caps intraday history: 15m/5m = 60 calendar days, 60m = 730 days.
+  # The cache ACCUMULATES across runs, so real depth grows past these windows.
+  max_lookback_days:
+    "5m": 60
+    "15m": 60
+    "60m": 730
+    "1d": 3650
+  batch_size: 40            # symbols per yfinance call
+  pause_between_batches_s: 0.5
+  # A bar whose high < low, or close outside [low, high], is dropped, not fixed.
+  drop_malformed_bars: true
+
+session:
+  # NSE cash equity, IST. Bars are labelled by their OPEN time.
+  open: "09:15"
+  close: "15:30"
+  last_bar_open: "15:15"    # the final 15m bar of the session
+  # No new entries after this; a position needs room to work before square-off.
+  entry_cutoff: "14:30"
+  # Hard exit. Nothing is carried overnight.
+  squareoff_bar_open: "15:15"
+
+  # UTC windows in which new entries may be opened. For a 24-hour market
+  # (forex, metals) this is the only thing standing between the strategy and
+  # the Asian dead zone, where real spreads are several times the modelled
+  # figure and breakouts are least reliable.
+  #
+  # Either a preset name — all | london | newyork | london_ny | overlap |
+  # asian — or an explicit list like ["07:00-16:00", "12:00-21:00"].
+  # Irrelevant for NSE equity, which has its own bell.
+  trading_windows: all
+
+strategy:
+  # --- Lower-low detection -------------------------------------------------
+  # A pivot low needs `pivot_strength` bars either side. CONSEQUENCE: a pivot at
+  # bar i is not knowable until bar i+pivot_strength. The engine enforces this;
+  # ignoring it is the easiest way to manufacture a fake edge.
+  pivot_strength: 3
+  # The pivot must be below the previous confirmed pivot low by at least this
+  # much, so a one-tick "lower low" on noise does not arm a setup.
+  min_lower_low_pct: 0.0
+
+  # --- Trend filter --------------------------------------------------------
+  # swing_structure | ema_stack | htf_daily | ma_stack | none
+  #
+  # CHANGED with the move to nifty500. On nifty200 this was htf_daily and the
+  # README's headline used weekly_daily; on the wider universe both fall to
+  # t < 2 while swing_structure rises to +0.228 R at t = +4.11, PF 1.35 —
+  # the best cell of the ten measured. See the table under `universe` below.
+  #
+  # Requiring consecutive lower highs AND lower lows is a stricter structural
+  # test than a moving-average screen, and that strictness is what stops the
+  # extra 296 small caps diluting the edge.
+  trend_filter: swing_structure
+  swing_structure:
+    pivots: 2               # need this many consecutive lower highs AND lower lows
+  ema_stack:
+    fast: 20
+    slow: 50
+
+  # The 50/100/200 DMA stack. Used as the regime gate by the `rsi-ma` setup,
+  # and available to every other setup as `--trend-filter ma_stack`.
+  #
+  # SIMPLE averages of DAILY bars, read as of the last COMPLETED day. Ordered
+  # fast to slow: an uptrend is the list strictly DESCENDING in value
+  # (MA50 > MA100 > MA200). Any length works, so the 20-DMA variant is
+  #   --set strategy.ma_stack.periods=[20,50,200]
+  # and needs no code change. A symbol with fewer than max(periods)+1 daily
+  # bars is skipped and counted, not quietly traded against a half-formed
+  # 200 DMA.
+  ma_stack:
+    periods: [50, 100, 200]
+  htf_daily:
+    # Reads the last COMPLETED daily bar. Never today's forming bar.
+    fast: 20
+    slow: 50
+    require_close_beyond_fast: true
+
+  # --- State machine timing ------------------------------------------------
+  # Bars a setup may sit in each state before it goes stale and is abandoned.
+  expiry_bars:
+    ll_marked: 12
+    reclaimed: 12
+    retested: 8
+  # A setup must complete inside one session. Overnight gaps make a 15m
+  # reclaim/retest sequence a different animal; set true to test that claim.
+  allow_overnight_carry: false
+
+  # --- Retest leg ----------------------------------------------------------
+  # Step 5 requires a RED candle closing below the LL candle's high.
+  require_red_retest: true
+  # More than one red close below LL_high before the trigger: allowed or not.
+  max_retest_candles: 4
+
+  # --- Liquidity sweep -----------------------------------------------------
+  # Not a filter. Invalidation is a CLOSE below LL_low, so a WICK below that
+  # closes back above IS the sweep. Recorded as a tag; the backtest reports
+  # swept and un-swept buckets separately so the data decides.
+  tag_sweep: true
+
+# Inside-bar breakout: a higher-timeframe inside candle becomes a box, and the
+# first lower-timeframe close outside it is the trade. Run with `llr.py
+# inside-bar --interval 15m --htf 60m`.
+inside_bar:
+  # Lower-timeframe bars the box stays live before it is abandoned.
+  max_wait_bars: 12
+  # Rule 2 of the spec ("all candles remain inside") is ambiguous about wicks.
+  # false = only a CLOSE outside matters, which survives normal noise.
+  require_wicks_inside: false
+  # close = a bar must CLOSE outside the box (conservative, and consistent
+  #         with how every other setup here is measured)
+  # touch = fill at the level itself, modelling a resting stop order. This is
+  #         how a breakout is usually actually executed, and it scored WORSE
+  #         on every pairing tested.
+  breakout_trigger: close
+  # Skip boxes that are too thin to clear costs or too wide to risk.
+  min_range_pct: 0.0
+  max_range_pct: 100.0
+  # null = auto: required for intraday box timeframes (an equity inside bar
+  # must not span the overnight gap), off for daily. Set false for 24-hour
+  # markets like forex, where a bar straddling midnight is perfectly real.
+  require_same_session: null
+
+# RSI pullback inside a daily moving-average trend. Run with
+# `llr.py rsi-ma --interval 15m --index nifty500 --preset intraday`.
+#
+# The daily 50/100/200 stack (strategy.ma_stack above) says the stock is
+# trending; price pulls back to the 50 DMA; RSI dips and then turns back up.
+# The MA periods live in strategy.ma_stack because the stack is also a trend
+# filter in its own right; everything specific to the RSI timing is here.
+rsi_ma:
+  rsi_period: 14
+
+  # --- The RSI round trip --------------------------------------------------
+  # The pullback must take RSI at least this low before any recovery counts.
+  # Mirrored for shorts: 40 becomes 60, since RSI is symmetric about 50.
+  rsi_dip_level: 40.0
+  # ...and then RSI must close back ABOVE this. Held separate from the dip
+  # level on purpose: setting them equal (the default) means a single line is
+  # crossed twice, which on a quiet 15m chart it may do repeatedly. Widening
+  # the pair — dip below 35, recover above 45 — demands a real round trip and
+  # cuts the number of marginal triggers sharply.
+  rsi_trigger_level: 40.0
+  # Refuse an entry that is already extended. Without this the setup will
+  # happily buy a bar whose RSI has run from 38 to 75 in one candle, which is
+  # the move it was meant to catch the START of.
+  rsi_max_at_entry: 70.0
+
+  # --- Where the pullback has to reach -------------------------------------
+  # Which MA of the stack price must return to. MUST be one of
+  # strategy.ma_stack.periods; anything else is rejected at startup rather
+  # than silently never matching.
+  pullback_ma: 50
+  # How close counts as "at" the MA. A pullback to within 1% of the 50 DMA is
+  # a different, much commoner event than a touch of it — on a 15m chart an
+  # exact touch is rare enough to starve the sample.
+  pullback_tolerance_pct: 1.0
+  # Require the trigger bar to close back above the pullback MA, not merely to
+  # have recovered on RSI. Off = take the RSI turn alone, which fires earlier
+  # and more often, further from confirmation.
+  require_close_above_ma: true
+
+  # The control group. false = RSI pullbacks with NO regime gate, on the same
+  # universe and the same warmup, so the comparison isolates what the stack
+  # contributes. If the gated run cannot beat this, the stack is decoration.
+  require_ma_stack: true
+
+  # --- Timing and risk -----------------------------------------------------
+  # Bars a pullback may sit waiting for its RSI turn before it is abandoned.
+  max_wait_bars: 12
+
+  # swing_low — stop under the deepest point of the pullback leg. Faithful to
+  #             how the setup is read off a chart, but on a 15m chart that
+  #             distance is often wider than risk.max_risk_pct (2% intraday),
+  #             so the runner will refuse a large share of signals as
+  #             RISK_TOO_WIDE. That is reported under "signals not taken" —
+  #             read it before reading the expectancy.
+  # atr        — stop a fixed ATR multiple from the trigger close. Keeps risk
+  #             inside the cap reliably, at the cost of sitting at a price the
+  #             chart has no particular respect for.
+  stop_mode: swing_low
+  atr_period: 14
+  atr_stop_mult: 1.5
+
+# Support and resistance: prices the market has already turned at, taken from
+# clustered swing pivots on the DAILY and WEEKLY charts. Built point-in-time —
+# a level only exists once the pivots forming it were knowable, or an S/R
+# filter grades its own homework with next month's data.
+# WhatsApp alerts. CREDENTIALS ARE NOT KEPT HERE — this file is in git.
+# Every provider reads its secrets from environment variables; run
+# `llr.py alert --via <provider>` and it will name any that are missing.
+paper:
+  book: data/paper_book.json   # the forward-test record; back this up
+
+alerts:
+  sent_log: data/sent_alerts.json   # so a setup is announced once, not daily
+
+levels:
+  enabled: false              # off by default; it costs a weekly+daily load
+  tolerance_pct: 0.75         # how close two pivots must be to count as one level
+  min_touches: 2              # pivots needed before a price counts as S/R
+  daily_pivot_strength: 5
+  weekly_pivot_strength: 3
+
+risk:
+  # Stop below the LL candle's low (or the sweep low, if deeper).
+  stop_below: ll_low        # ll_low | sweep_low
+  stop_buffer_pct: 0.10
+  # r_multiple | percent
+  #   r_multiple — target scales with the stop, so reward:risk is constant
+  #   percent    — target is a fixed % move, decoupled from the stop. Watch
+  #                the "reward:risk given" line in the report: a 1% target
+  #                over a 2% stop is 0.5R and needs ~67% wins before costs.
+  target_mode: r_multiple
+  target_r: 2.0
+  target_pct: 1.0
+  atr_period: 14
+  atr_target_mult: 2.5
+  trail_atr_mult: 2.0
+  # Reject a setup whose stop is further than this from entry: the position
+  # size it implies is too small to be worth the costs.
+  max_risk_pct: 2.0
+  min_risk_pct: 0.15
+  # Swing mode only (strategy.allow_overnight_carry: true, squareoff null).
+  # Intraday has the closing bell to end a trade; without one, a position
+  # would ride until the stop or the end of the data. 0 = no cap.
+  max_hold_bars: 0
+
+sizing:
+  capital_inr: 1000000
+  risk_per_trade_pct: 1.0
+  max_positions: 5
+  # Never take more than this share of the entry bar's volume; the backtest
+  # otherwise fills sizes the real book would never absorb.
+  max_bar_volume_pct: 2.0
+
+# Volume breakout: a green candle that out-trades everything in its lookback.
+# Run with `llr.py volume-breakout --interval 60m --preset intraday`.
+#
+# Stop is the signal candle's own LOW and the target is 1:2, so unlike every
+# other setup here the geometry is fixed by the candle rather than chosen.
+volume_breakout:
+  # What the signal candle's volume must beat:
+  #
+  #   bar_max | bar_mean | bar_sum   - versus the last `lookback` CANDLES
+  #   day_max | day_mean | day_sum   - versus the last `lookback_days` whole
+  #                                    TRADING DAYS (completed sessions only)
+  #
+  # Frequency on 60m green candles before 11:00 (112 symbols, 3 years):
+  #
+  #   day_sum   > the 20 daily totals ADDED TOGETHER    0.033% of green
+  #   day_max   > the busiest single day of the last 20 0.421%
+  #   day_mean  > the average day of the last 20        1.968%
+  #   bar_max   > the busiest of the last 20 candles    6.8%
+  #
+  # `day_sum` is the literal reading of "more than the total volume of the
+  # last 20 days" and is close to impossible — one candle would have to
+  # out-trade twenty whole days combined, a ~140x outlier. On 15m against 10
+  # days it occurred ONCE in 120 symbols. It stays selectable so the claim
+  # can be re-measured rather than believed.
+  reference: day_max
+  lookback: 20          # candles, for the bar_* references
+  lookback_days: 20     # completed sessions, for the day_* references
+
+  # Only candles OPENING strictly before this may signal; null = any time.
+  # Two reasons it is not merely cosmetic: volume events cluster into the
+  # first hour, and an early entry still has the whole session to reach its
+  # target before the 15:15 squareoff — which is what killed the all-day
+  # version, where half of all trades were closed by the bell.
+  entry_before: "11:00"
+
+  # Extra multiple on top of the window figure, e.g. 1.5 = "50% above it".
+  min_ratio: 1.0
+
+  # Optional body filter. 0 keeps the rule as specified: green is simply
+  # close > open, wick or no wick.
+  min_body_ratio: 0.0
+
+  # Reject a signal whose low sits further than this below the close, since
+  # the stop would be uselessly wide. 0 = off and let the runner's own
+  # risk.max_risk_pct gate decide instead.
+  max_risk_pct: 0.0
+
+# Two expanding marubozu. Run with `llr.py expansion --interval 3m --symbol GC=F`.
+#
+# Two same-colour near-marubozu candles, the second at least `min_expansion`
+# times the first's body; long on the second close, stop at the FIRST close.
+#
+# This is the two-candle reduction of a three-candle idea (1x / 2x / 3x) that
+# had ZERO instances anywhere in gold — three consecutive marubozu is a ~0.1%
+# event on 3m, and same-colour plus expansion drove it to nothing. Strictness
+# and sample size trade off directly here, so `--sweep` exists to show the
+# whole surface rather than one tuned cell.
+expansion:
+  # "Almost marubozu": body / total range, so 1.0 is a perfect one.
+  # Gold's 3m candles have a MEDIAN body/range of 0.47, so this threshold is
+  # doing most of the filtering: 0.85 keeps ~9% of bars, 0.70 keeps ~25%.
+  min_body_ratio: 0.85
+  # body2 >= this x body1. The original sketch said "twice".
+  min_expansion: 2.0
+  # Reject a second candle so much bigger it is a different event - a news
+  # spike rather than an acceleration. 0 = no cap.
+  max_expansion: 0.0
+
+  # Both candles must trade at least this fraction of the rolling median
+  # volume. NOT optional on commodity data: GC=F daily carries 126 zero-wick
+  # bars and SI=F 496, many printed on a handful of contracts. A "perfect
+  # marubozu" on two contracts is an absence of trading, not conviction, and
+  # without this floor the filter preferentially selects the emptiest bars in
+  # the series. Applying it drops GC=F daily instances from 27 to 3.
+  # Ignored for instruments that report no volume at all, such as spot FX.
+  min_volume_ratio: 0.20
+  volume_window: 200
+
+  # Both candles inside one session. False suits a 23-hour futures market,
+  # where the overnight boundary is not a real discontinuity; set true for
+  # cash equities, where it is.
+  require_same_session: false
+
+# Portfolio-level risk controls, applied AFTER the per-symbol backtest by
+# `llr.py portfolio`. These do not change which setups the engine finds; they
+# decide which of them an account could actually have taken.
+#
+# Why this section exists at all: measured on the daily reclaim edge over the
+# Nifty 500, concurrent position count dominates drawdown and is NOT a free
+# lever —
+#
+#     slots    annual     max DD    return/DD
+#       5      +11.0%      27.5%      0.40
+#      10      +11.6%      44.5%      0.26
+#      20      +17.9%      92.3%      0.19
+#     none     +23.9%     121.6%      0.20
+#
+# Twenty concurrent long NSE equities is one leveraged bet on India, not twenty
+# bets. So the target is return per unit of drawdown, which position size cannot
+# change, and every control below is judged on whether it improves that ratio.
+#
+# MEASURED VERDICT (nifty500, 1d, swing_structure, long, 14.6 yrs). Of the four
+# controls, only drawdown-scaled sizing earned its place:
+#
+#   configuration           trades   ann%   maxDD%   ret/DD
+#   base (slots only)          777  +11.0     26.7     0.41
+#   + index regime gate        569   +6.3     26.4     0.24   <- halves return,
+#                                                              no DD saved
+#   + sector cap <=2           776   +8.5     37.9     0.22   <- DD got WORSE
+#   + loss limit 4R/20d        733  +10.6     29.3     0.36
+#   + dd-scaled risk           777   +8.5     15.3     0.56   <- the only winner
+#   ALL controls               533   +3.8     16.1     0.23   <- they fight
+#
+# The regime gate failing is not a bug — the gate was verified working (74% of
+# sessions above the 200 DMA, ~0% in 2014/2017/2021/2024). This strategy BUYS
+# downtrending stocks reclaiming their lows, so an index filter blocks exactly
+# the post-crash windows where beaten-down names bounce hardest.
+#
+# `--ablate` defines its own slots-only baseline, so these defaults cannot
+# corrupt the comparison. Re-run it after any change to the base strategy.
+portfolio:
+  # No new longs while the index closes below its own 200 DMA, read as of the
+  # last COMPLETED session. Needs ^CRSLDX daily bars:
+  #   llr.py fetch --symbol '^CRSLDX' --interval 1d
+  #
+  # OFF: measured at ret/DD 0.24 against the base's 0.41. Kept because it is
+  # the single most commonly recommended equity risk control, and a reader
+  # should be able to re-measure it rather than take this on trust.
+  regime_gate: false
+  # A session the index map cannot cover (the first 200, or a data gap).
+  # false = refuse to trade what cannot be verified. true would quietly exempt
+  # the whole warmup period from the gate.
+  regime_allow_unknown: false
+
+  # Max concurrent positions sharing one NSE Industry. 0 = off.
+  # Financial Services is 98 of the Nifty 500's names, so five slots filled by
+  # signal time alone can be five banks wearing different tickers.
+  max_per_sector: 0
+
+  # Halt NEW entries once realised R over the lookback window reaches this
+  # loss, then stand down for the cooldown. 0 = off.
+  loss_limit_r: 0.0
+  loss_lookback_days: 20
+  loss_cooldown_days: 10
+
+  # While equity is more than dd_threshold_pct below its peak, take positions
+  # at dd_risk_factor of normal size. This shrinks the TAIL of a drawdown; no
+  # sizing rule can prevent the start of one.
+  #
+  # ON, and the only control that earned it. What it reliably delivers is a
+  # DRAWDOWN CAP near 15%, in every sub-period tested:
+  #
+  #            base maxDD   dd-scaled maxDD
+  #   2012-15      26.7%            15.3%
+  #   2016-19      20.7%            13.5%
+  #   2020-22      12.2%             9.8%
+  #   2023-26      23.0%            15.0%
+  #
+  # The ret/DD improvement is NOT as reliable (+0.03, +0.24, -0.11, -0.04 across
+  # those periods) and should not be claimed as an edge. The DD cap is the real
+  # product; roughly 2.5 points of annual return is its price.
+  #
+  # Why it works at all: uniform size reduction cannot change ret/DD (halve
+  # everything and both halve). Scaling only INSIDE a drawdown can, because
+  # losses cluster, so the smaller size lands disproportionately on bad runs.
+  #
+  # Do NOT set dd_risk_factor: 0.0. Stopping entirely during a drawdown measured
+  # -0.5%/yr and 5,107 days underwater: the strategy stops trading and so never
+  # makes the gains that would end the drawdown.
+  dd_scale: true
+  dd_threshold_pct: 5.0
+  dd_risk_factor: 0.5
+
+costs:
+  # A position held overnight is DELIVERY and is taxed differently from an
+  # intraday one. Getting this wrong is not a rounding error: delivery STT is
+  # four times the intraday rate AND charged on both legs. Pick the profile
+  # that matches how long the strategy actually holds.
+  #
+  #   round trip on Rs 1,00,000:  intraday ~0.082%   delivery ~0.222%
+  #
+  # Delivery costs more in absolute terms, but a daily-timeframe move is far
+  # larger than an intraday one, so the share of gross is usually much smaller.
+  profile: intraday             # intraday | delivery
+
+  # Not a fee. The gap between the modelled fill and a realistic one, and the
+  # single most important number in this file. Zero here is fiction.
+  slippage_pct: 0.05
+
+  profiles:
+    intraday:                   # MIS
+      brokerage_pct: 0.03
+      brokerage_max_inr: 20.0
+      stt_buy_pct: 0.0          # intraday: no STT on the buy leg
+      stt_sell_pct: 0.025
+      exchange_txn_pct: 0.00297 # NSE
+      sebi_pct: 0.0001
+      stamp_duty_buy_pct: 0.003 # buy leg only
+      gst_pct: 18.0             # on brokerage + exchange + SEBI
+
+    delivery:                   # CNC, held overnight or longer
+      brokerage_pct: 0.0        # discount brokers: zero on delivery
+      brokerage_max_inr: 20.0
+      stt_buy_pct: 0.1          # delivery: STT on BOTH legs, 4x intraday
+      stt_sell_pct: 0.1
+      exchange_txn_pct: 0.00297
+      sebi_pct: 0.0001
+      stamp_duty_buy_pct: 0.015
+      gst_pct: 18.0
+
+    forex:                      # retail spot FX / CFD
+      # The reason forex is worth testing at all: none of the Indian
+      # statutory charges exist. No STT, no stamp duty, no exchange
+      # transaction charge, no SEBI fee, no GST. Cost is spread plus, on an
+      # ECN account, a commission — roughly a TENTH of Indian intraday
+      # equity's round trip.
+      #
+      #   round trip:  intraday equity ~0.082%   forex ~0.017%
+      #
+      # 0.0035%/leg is a typical ECN commission ($3.5 per $100k side). On a
+      # spread-only account set this to 0 and widen slippage_pct instead,
+      # since there the spread IS the cost.
+      brokerage_pct: 0.0035
+      brokerage_max_inr: 0.0    # no cap: FX commission scales with notional
+      stt_buy_pct: 0.0
+      stt_sell_pct: 0.0
+      exchange_txn_pct: 0.0
+      sebi_pct: 0.0
+      stamp_duty_buy_pct: 0.0
+      gst_pct: 0.0
+      # Swap/rollover on positions held past 5pm NY is NOT modelled. It is
+      # small for short holds and can be either sign, but a multi-day forex
+      # backtest should not pretend it is zero.
+
+backtest:
+  # When stop and target both sit inside one bar, which hit first is unknowable
+  # from that bar alone. Options: stop_first (pessimistic) | target_first |
+  # skip (exclude the trade and report the count).
+  intrabar_ambiguity: stop_first
+  # Minimum bars of history before the engine may emit anything.
+  warmup_bars: 60
+  min_price_inr: 50.0         # penny names are not intraday-tradeable
+  min_avg_bar_value_inr: 200000
+
+# Midpoint bracket: a big high-volume candle, then BOTH sides at its midpoint.
+# Run with `llr.py bracket --interval 60m --symbol RELIANCE`.
+#
+# A volatility bet, not a directional one. Each leg risks half the candle's
+# range, so a 1:2 target is a FULL range from the midpoint: one leg targets,
+# the other stops, net +1R. Chop closes both near entry; a whipsaw through both
+# stops costs -2R. Breakeven therefore needs a one-way break roughly 67% of the
+# time, and costs are paid on TWO round trips, not one.
+#
+# Measured before building: a full-range move follows 64-87% of such candles,
+# depending on the threshold below. The looser the definition the higher that
+# rate - but the smaller the absolute move, so costs bite harder. The sweep
+# resolves the trade-off.
+bracket:
+  # "Big", as an ATR multiple so one threshold means the same on a Rs 300
+  # stock and a Rs 3,000 one.
+  min_range_atr: 2.0
+  atr_period: 20
+  # "Volume twice average."
+  min_volume_mult: 2.0
+  volume_lookback: 20
+  # Bars the resting orders wait for price to return to the midpoint. Only
+  # 60-70% of big candles are revisited at all, so this is a real gate.
+  max_wait_bars: 5
+  # Require the midpoint touch in the candle's own session.
+  require_same_session: false

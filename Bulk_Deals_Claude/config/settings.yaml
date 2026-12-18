@@ -1,0 +1,176 @@
+# Bulk_Deals_Claude — runtime settings
+# Everything tunable lives here. Never edit thresholds in code.
+config_version: 1
+
+paths:
+  daily_deals: DailyDeals
+  stock_deals: StockDeals
+  backfill: Backfill
+  results: Results
+  data: data
+  logs: logs
+  archive_subdir: done
+
+loader:
+  # A single exchange trade is reported by Trendlyne under multiple Deal Type
+  # labels (Bulk + Block) and on both exchanges. Collapsing on these keys is
+  # what stops the 2-3x inflation of accumulated quantity.
+  # client_key is the canonical name with legal suffixes stripped, so
+  # "...COMPANY LIMITED" and "...COMPANY LTD." are recognised as one entity.
+  dedupe_keys: [stock_key, client_key, date, action, price, quantity]
+  drop_intraday: true          # honour the 'Intraday' column when present
+  drop_zero_quantity: true
+  # Second collapse stage. The same client's aggregate Bulk disclosure and the
+  # individual Block trades that compose it are both published; keeping both
+  # double counts the seller. When the Bulk total covers the Block total for
+  # one client/date/price/exchange, the Block components are dropped.
+  collapse_rollups: true
+  rollup_tolerance_pct: 0.1
+  # The Bulk row is the client's day-VWAP; the Block rows are per-trade prices,
+  # so they differ slightly for the same trade. How far apart they may be.
+  rollup_price_tolerance_pct: 5.0
+
+scanner:
+  alert_tiers: [CONVICTION]              # tiers that can raise a signal
+  report_tiers: [CONVICTION, AGENCY, HEDGE]
+  min_deal_value_inr: 250000000          # 25 crore — primary size filter
+  whale_value_inr: 1000000000            # 100 crore — headline alert
+  whale_traded_pct: 0.50                 # secondary, % of equity
+  whale_pct_min_value_inr: 500000000     # the % path also needs 50 cr+ behind it
+  churn_ratio: 0.80                      # same client+stock sells >= 80% of buys => churn
+
+deepdive:
+  lookback_days: 90
+  top_capital_days: 3
+  top_accumulators: 10
+  min_family_value_inr: 10000000         # 1 crore, to appear in accumulator table
+
+levels:
+  # Zone and stop are derived ONLY from CONVICTION-tier purchase rows,
+  # quantity-weighted, so a single odd-lot print cannot move them.
+  zone_low_percentile: 25
+  zone_high_percentile: 75
+  stop_percentile: 10
+  min_zone_width_pct: 1.5                # widen a degenerate zone (all fills at one price)
+  # Institutional defence ladder. Block deals print at single prices, so
+  # conviction buys cluster into discrete cost bases (L1 = highest). Entry is a
+  # level, not a band; the stop sits under the next level down.
+  cluster_tolerance_pct: 1.0             # prices within this % are one level
+  min_level_capital_pct: 5.0             # ignore shelves holding less than this
+  max_entry_levels: 4
+  entry_band_pct: 1.0                    # how close to a level counts as "at" it
+  stop_buffer_pct: 2.0
+  target1_pct: 8.0
+  target2_pct: 12.0
+  min_reward_risk: 1.5
+  reject_on_promoter_selling: true       # insider distribution vetoes a long
+  max_risk_pct: 12.0                     # reject setups whose stop is further than this
+  use_backtest_calibration: true         # override target/stop pcts from data/calibration.json
+
+risk:
+  account_capital_inr: 100000            # 1 lakh account
+  per_trade_investment_inr: 10000        # target deployment per position
+  max_loss_per_trade_pct: 3.0            # of account size => Rs 3,000 ceiling
+  max_position_pct_of_adv: 5.0           # liquidity cap on the same position
+  # Sizing takes the smaller of: the per-trade investment, the share count whose
+  # loss at the hard stop stays inside the ceiling, and the ADV cap. At a
+  # Rs 10,000 position the loss ceiling only binds if the stop sits more than
+  # 30% away, which levels.max_risk_pct already rules out — so it is a backstop,
+  # not the usual constraint.
+
+sanity:
+  max_absorbed_pct_of_mcap: 25.0         # 90d institutional absorption above this = data fault
+  max_leg_asymmetry_pct: 20.0            # buy vs sell legs on a day
+  warn_dedupe_ratio_pct: 15.0
+  max_future_days: 2
+
+insider:
+  # Open-market insider trades below this are noise — a designated person buying
+  # 100 shares worth Rs 14,186 is not a signal.
+  min_signal_value_inr: 2500000          # 25 lakh
+
+liquidity:
+  # Tradeability screen. All figures are MEDIAN daily activity over the ADV
+  # window — the block deal sits inside that window and inflates the mean
+  # (Corona Remedies: Rs 11.40 cr mean vs Rs 2.83 cr median).
+  enabled: true
+  min_median_adv_value_inr: 50000000   # 5 crore/day of turnover
+  min_median_adv_shares: 25000         # catches thin high-priced names
+  max_deal_to_adv_ratio: 25.0          # block vs a normal day's turnover
+  min_any_day_shares: 0                # 0 disables the thinnest-session check
+  # filter = drop from the signal table (still listed separately and still
+  # written to the ledger). warn = keep in the table with a flag.
+  action: filter
+  reject_deepdive: true                # an illiquid stock cannot be an ACCEPT
+
+market_data:
+  enabled: true
+  provider: yfinance
+  cache_ttl_hours: 12
+  benchmark: "^NSEI"
+  adv_days: 20
+  suffix_order: [".NS", ".BO"]
+
+scoring:
+  weights:
+    repeat: 25
+    breadth: 20
+    size: 20
+    ladder: 15
+    supply: 20
+  grade_bands: {A: 75, B: 60, C: 45}
+
+backtest:
+  horizons: [1, 5, 20, 60]
+  # Raised from 8. Eight observations cannot distinguish a target from noise,
+  # and the figure they produced was fed straight back into levels.py.
+  min_events: 30
+  tier: CONVICTION
+  min_event_value_inr: 250000000
+  benchmark_adjust: true
+  # Calibration is walk-forward: at each event, only events that had FULLY
+  # RESOLVED beforehand are used. An event needs max(horizons) bars to resolve,
+  # so the usable cutoff is the event date minus that many trading days.
+  walk_forward: true
+  # Per-symbol targets/stops need far more history than any single stock will
+  # realistically have. Off by default; the gate stands even when enabled.
+  per_symbol: false
+  min_events_per_symbol: 50
+  # Never print a statistic computed from fewer observations than this.
+  min_report_n: 10
+
+costs:
+  # Indian delivery equity, applied to BOTH legs unless named otherwise.
+  # Percentages are of leg turnover.
+  brokerage_pct: 0.0            # discount brokers: zero on delivery
+  brokerage_max_inr: 20.0       # ... or a flat per-leg cap, whichever is lower
+  stt_buy_pct: 0.1
+  stt_sell_pct: 0.1
+  exchange_txn_pct: 0.00297     # NSE
+  sebi_pct: 0.0001
+  stamp_duty_buy_pct: 0.015     # buy leg only
+  gst_pct: 18.0                 # on brokerage + exchange + SEBI charges
+  # Not a fee — the gap between the modelled fill and a realistic one. The
+  # single most important number here, and the one most often set to zero.
+  slippage_pct: 0.20            # per leg
+
+simulate:
+  # The strategy as levels.py actually states it: rest a limit at the
+  # institutional rung, not a market order at the deal-date close.
+  min_signal_value_inr: 250000000
+  lookback_days: 90                # deal history visible at the signal date
+  trade_verdicts: [ACCEPT, WAIT]   # REJECT/NO_DATA are logged, not traded
+  fill_window_days: 20             # bars the resting limit stays live
+  max_hold_days: 60                # time exit, at the close
+  exit_on: target1                 # target1 | target2
+  stale_bar_days: 5                # signal date needs a bar within this many days
+  skip_on_corporate_action: true   # split/bonus inside the window voids the trade
+  # Statistics
+  min_report_n: 10
+  bootstrap_samples: 5000
+  control_runs: 1                  # matched random-date control passes
+  random_seed: 7
+
+reporting:
+  formats: [txt, md, html, json]
+  keep_history: true

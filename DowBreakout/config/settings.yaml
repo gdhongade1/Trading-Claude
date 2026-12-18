@@ -1,0 +1,53 @@
+# DowBreakout settings.
+#
+# This project owns no data and no universe. It reads both through CPR, which
+# reads them through LLReclaim's accumulating cache. Three copies of the same
+# NSE history would be three things to keep in step.
+
+paths:
+  # Roots of the two sibling projects. Imports resolve against these, so if
+  # either moves the error names this key instead of surfacing as a
+  # ModuleNotFoundError three imports later.
+  cpr: ../CPR
+  llreclaim: ../LLReclaim
+
+universe:
+  # Named list in CPR's config/universe.yaml. F&O is the right default: the
+  # setup needs hourly bars, and hourly history outside F&O is thin.
+  default: fno
+
+structure:
+  # Pivot half-width in DAILY bars. A swing high at bar i is not knowable
+  # until bar i+3 closes, which is the lag the whole design is built around.
+  pivot_strength: 3
+  # How many consecutive lower highs AND lower lows make a Dow downtrend.
+  # 2 is the textbook minimum. 3 is stricter and much rarer.
+  swings: 2
+  atr_period: 14
+
+entry:
+  # All four are step 2 of the spec. Each is separately switchable so the
+  # ablation can tell whether any of them is doing work.
+  require_weekly_cpr: true
+  require_monthly_cpr: true
+  # The breakout close must clear every one of these, on the hourly series
+  # and on the daily series. Note 200 hourly bars is about 28 sessions while
+  # 200 daily bars is nearly a year - the same three numbers mean very
+  # different things on the two timeframes.
+  sma_periods: [20, 50, 200]
+  require_hourly_smas: true
+  require_daily_smas: true
+  # Skip an entry whose stop sits further than this % below it. 0 = off.
+  # A Dow swing low can be 15% away, which locks in a reward:risk under 1
+  # before the trade starts.
+  max_risk_pct: 0.0
+  min_risk_pct: 0.05
+
+costs:
+  # Delivery rate: ~0.222% statutory + brokerage round trip, so 0.111% a leg.
+  per_leg_pct: 0.111
+  slippage_pct: 0.05
+
+control:
+  # Random-entry benchmark: how many shuffled draws to average over.
+  seeds: 5

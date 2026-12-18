@@ -1,0 +1,15 @@
+# Core (required)
+pandas>=2.0
+numpy>=1.24
+PyYAML>=6.0
+
+# Market data
+yfinance>=0.2.40
+certifi>=2024.0            # the python.org macOS build has no usable trust store
+
+# Cache storage. Optional but strongly recommended: without it the bar cache
+# falls back to gzipped CSV, which works but is slower and several times larger.
+pyarrow>=15.0
+
+# Tests
+pytest>=8.0

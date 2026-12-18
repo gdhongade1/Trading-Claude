@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Runtime state — regenerate by re-running the pipeline
+data/market_cache/
+logs/*.log
+
+# Inputs and outputs are yours, not the code's
+DailyDeals/*.xlsx
+DailyDeals/*.csv
+StockDeals/*.csv
+StockDeals/*.xlsx
+DailyDeals/done/
+StockDeals/done/
+Results/
+
+# Keep the ledger and watchlist: they are the accumulated history.
+!data/deals.sqlite
+!data/watchlist_state.json
+!data/calibration.json

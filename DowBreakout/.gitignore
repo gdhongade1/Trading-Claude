@@ -1,0 +1,8 @@
+# DowBreakout owns no data: it reads bars through CPR, which reads them through
+# LLReclaim's cache. So there is no data/ directory to ignore here, only the
+# usual build artefacts.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+reports/

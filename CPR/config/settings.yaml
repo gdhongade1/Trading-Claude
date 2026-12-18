@@ -1,0 +1,101 @@
+# CPR scanner settings.
+#
+# The SHA of this file is stamped into every scan, so a watchlist always
+# identifies the thresholds that produced it.
+
+paths:
+  # Bars are READ from LLReclaim's accumulating cache. This project does not
+  # fetch: duplicating two million bars of the same NSE history to compute a
+  # pivot from three numbers would be waste, and a second copy would drift.
+  # Point this anywhere with <interval>/<symbol>.parquet and it reads there.
+  cache: ../LLReclaim/data/bars
+  reports: reports
+
+  # Build WEEKLY and MONTHLY bars from the daily series instead of reading the
+  # cache's own 1wk / 1mo folders.
+  #
+  # Keep this true. A separately-fetched period series can hold a half-formed
+  # period - a 1wk bar written on a Wednesday carries Wednesday's close as the
+  # week's close - and no completeness check can detect it, because by the next
+  # Monday the period genuinely HAS ended and only the numbers are stale. On
+  # the week of 23-27 Nov 2026 that made 213 of 215 F&O weekly bars wrong and
+  # produced a narrow-CPR watchlist sharing one name out of twelve with the
+  # truth. Deriving also removes the provider's weekly-vs-daily disagreements
+  # (~6% of 2026 weeks) and stops corporate actions being rescaled twice in two
+  # independent files.
+  #
+  # false reads the stored series, which is only useful for reproducing an old
+  # watchlist.
+  derive_periods: true
+
+# Catching the cache up when a scan finds it behind.
+#
+# This project still does not fetch. It runs the command below, which is
+# LLReclaim's own fetcher, and reads the result back through the usual cache.
+# A second fetch implementation would drift from the first exactly as a second
+# copy of the bars would.
+#
+# Why automatic: a stale cache computes CORRECT levels from the WRONG bar,
+# which is indistinguishable from a right answer unless you already know it.
+# It has produced four wrong watchlists here. A printed warning did not
+# prevent the fourth.
+refresh:
+  enabled: true
+  # {interval} is substituted. Argument list, not a shell string, so nothing
+  # is word-split or glob-expanded.
+  command: ["python3", "llr.py", "fetch", "--index", "nifty500",
+            "--interval", "{interval}"]
+  cwd: ../LLReclaim
+  timeout_seconds: 900
+  # There is no exchange holiday calendar, so "a weekday with no bar" cannot
+  # be told from "a session not yet downloaded". Without this, a holiday would
+  # trigger a full re-fetch on every scan forever, each returning nothing.
+  # After a refresh that does not advance the newest session, the gap is left
+  # alone for this long.
+  cooldown_minutes: 30
+  stamp: .state/refresh.json
+
+universe:
+  # F&O stocks by default - the ones with liquid derivatives, which is who a
+  # next-session pivot plan is usually for.
+  default: fno
+
+cpr:
+  # "Narrow": CPR width as a percentage of the close.
+  #
+  # Width is |2C - H - L| / 3, i.e. 2/3 of the distance from the close to the
+  # midpoint of the range. Measured across the Nifty 500 the distribution is:
+  #   p5 0.04%   p10 0.08%   p25 0.20%   p50 0.42%   p75 0.73%   p90 1.11%
+  # so 0.20 is roughly the narrowest quartile and 0.10 the narrowest ~12%.
+  #
+  # 0.10 is the default: on the F&O universe it returns about 40 names, which
+  # is a watchlist a person can actually read. Override per run with
+  # --max-width, or use --max-pctile for a per-stock measure instead.
+  max_width_pct: 0.10
+
+  # Alternative to the above: narrow RELATIVE to this stock's own recent
+  # periods, as a percentile of the last `pctile_lookback`. null = off.
+  # More robust across stocks of different volatility - an absolute threshold
+  # lets a sleepy counter qualify daily and never admits a volatile name.
+  max_pctile: null
+  pctile_lookback: 20
+
+  # DEFAULT: narrow CPR and nothing else. `any` skips both the close-vs-CPR
+  # test and the moving-average stack, so the output is simply the list of
+  # stocks whose CPR is narrow.
+  #
+  #   any   - narrow CPR only  (the default)
+  #   long  - also require: closed ABOVE the CPR, and above every SMA below
+  #   short - the mirror of long
+  side: any
+
+  # Only consulted when side is long or short. In BARS of the chosen
+  # interval, so on a monthly scan "20" means twenty MONTHS.
+  sma_periods: [20, 50, 200]
+
+  # A WARNING printed with every scan. Measured over 47,892 Nifty 500
+  # stock-days: next-period "trendiness" is flat at ~0.44 across every CPR
+  # width quintile, and the next-period move is SMALLER after a narrow CPR
+  # (1.04% vs 1.48%). Narrow CPR selects calm stocks, not about-to-move ones.
+  # Set false once you have read it enough times.
+  show_evidence_note: true

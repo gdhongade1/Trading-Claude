@@ -1,0 +1,30 @@
+# Manual stock-name -> exchange-symbol overrides for market data lookups.
+# The resolver tries, in order:
+#   1. an entry here (key matched case-insensitively, after stripping "Ltd."/"Limited")
+#   2. the 'Code' column from the Trendlyne daily sheet + ".NS"
+#   3. the filename / ticker argument + ".NS", then ".BO"
+# Add a line whenever a report says "market data unavailable".
+
+aliases:
+  BIOCON: BIOCON.NS
+  MEESHO: MEESHO.NS
+  GRAPHITE INDIA: GRAPHITE.NS
+  PC JEWELLER: PCJEWELLER.NS
+  RAYMOND: RAYMOND.NS
+  WHEELS INDIA: WHEELSINDIA.NS
+  PREMIER EXPLOSIVES: PREMEXPLN.NS
+  SHARE INDIA SECURITIES: SHAREINDIA.NS
+  RATNAVEER PRECISION ENGINEERING: RATNAVEER.NS
+  TRIBHOVANDAS BHIMJI ZAVERI: TBZ.NS
+  NEXUS SELECT TRUST REIT: NXST.NS
+  CLEAN MAX ENVIRO ENERGY SOLUTIONS: CLEANMAX.NS
+  CORONA REMEDIES: CORONA.NS
+  SPECTRUM ELECTRICAL INDUSTRIES: SPECTRUM.NS
+  TATA TECHNOLOGIES: TATATECH.NS
+  SBFC FINANCE: SBFC.NS
+  GLAND PHARMA: GLAND.NS
+  PINE LABS: PINELABS.NS
+  EPL: EPL.NS
+
+# Stocks known not to be listed / not resolvable — skip lookups and stay quiet.
+skip: []

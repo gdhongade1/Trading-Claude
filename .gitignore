@@ -1,0 +1,41 @@
+# Repo-wide ignores. Each project also has its own .gitignore for the things
+# only it produces; this file covers what every project shares and the few
+# things that live at the top level.
+
+# --- editor and OS noise --------------------------------------------------- #
+.DS_Store
+.vscode/
+.idea/
+
+# --- Python ---------------------------------------------------------------- #
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# --- derived data, never committed ------------------------------------------ #
+# The bar cache is ~261MB and grows. It is also the most valuable thing on this
+# machine once it has accumulated past the provider's 60-day download window:
+# BACK IT UP, but do not put it in git. Re-fetching cannot recover history the
+# provider no longer serves.
+LLReclaim/data/
+*/logs/
+*/reports/
+*.log
+
+# Auto-refresh bookkeeping: remembers which fetches came back empty so a market
+# holiday stops re-fetching. Machine-local, regenerates itself.
+*/.state/
+
+# --- tooling that is not part of these projects ------------------------------ #
+.github/modernize/
+.claude/
+
+# Backup of LLReclaim's former standalone repo, kept until you are happy with
+# the monorepo. Safe to delete: rm -rf LLReclaim/.git.bak
+LLReclaim/.git.bak/

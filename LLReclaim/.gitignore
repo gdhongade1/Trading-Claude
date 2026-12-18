@@ -1,0 +1,13 @@
+# The bar cache is derived data and gets large. It is also the project's most
+# valuable asset once it has accumulated past the provider's 60-day window --
+# back it up, but do not commit it.
+data/
+logs/
+reports/
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+.venv/
+venv/
