@@ -138,6 +138,34 @@ A refresh that brings nothing new is assumed to be a holiday and not retried
 for 30 minutes. A failed fetch is reported and the scan continues on cached
 bars.
 
+A refresh is now safe to run at any hour: `llr.py fetch` refuses to write a bar
+whose period has not closed, so an intraday catch-up can no longer put a forming
+candle into the shared cache. Before that guard existed, running `swing` during
+market hours with a stale cache would do exactly that, and every scanner and
+backtest across four projects reads those files.
+
+### Symbols with an ampersand
+
+Until 18-Dec-2026 this project could not read them. The writer stores `M&M` as
+`M_AMP_M.parquet`; the reader here tried `M&M` and `M_M`, and its comment named
+M&M and GVT&D as the cases it handled. It handled neither.
+
+Both read as **empty** from every scan for as long as that stood — their files
+were on disk the whole time, simply unreachable by the name the universe uses.
+Nothing raised, because a symbol with no bars is dropped and the list comes back
+one name shorter. M&M is a large, liquid F&O name, so two of 218 F&O symbols were
+silently absent from every watchlist this tool produced.
+
+`cache.symbols()` was wrong in the mirror image: it reported the stem
+`M_AMP_M`, which matches no universe entry, so a symbol could appear in the
+listing and still be unusable.
+
+Both fixed, with `tests/test_cache_names.py` pinning the mangling against the
+literal filenames the writer produces. The mangling is restated in `cache.py`
+rather than imported, because this project deliberately has no Python
+dependency on LLReclaim; those tests are the price of that choice, and this bug
+is what the price is for.
+
 Manual refresh, if you prefer:
 
 ```bash

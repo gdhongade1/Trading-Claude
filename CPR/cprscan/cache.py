@@ -32,6 +32,56 @@ from .indicator import DAILY
 from .paths import resolve
 
 
+# How the WRITER mangles characters that are awkward in a filename. The
+# definition lives in `llreclaim/sources/cache.py::_safe_name`:
+#
+#     symbol.replace("/", "_").replace("&", "_AMP_")
+#
+# Restated here rather than imported, because this project deliberately has no
+# Python dependency on LLReclaim — `refresh.py` shells out to `llr.py` for the
+# same reason. The cost of restating it was paid once already and is worth
+# recording: the previous version of this code guessed the ampersand mangling as
+# a bare underscore, and its comment named M&M and GVT&D as the cases it
+# handled. It handled neither. Both symbols read as EMPTY from every scan for as
+# long as that comment stood — the files were on disk the whole time, 138 KB of
+# GVT_AMP_D.parquet among them, simply unreachable by the name the universe uses.
+#
+# A missing symbol produces no error anywhere: it is dropped from the scan and
+# the list is one name shorter. M&M is a large, liquid F&O name, so this was two
+# of 218 F&O symbols silently absent from every watchlist.
+#
+# `tests/test_cache_names.py` pins the mangling against the literal filenames
+# the writer produces, so a change on either side fails loudly here.
+_MANGLE = (("&", "_AMP_"), ("/", "_"))
+
+
+def _mangle(symbol: str) -> str:
+    for raw, safe in _MANGLE:
+        symbol = symbol.replace(raw, safe)
+    return symbol
+
+
+def _unmangle(stem: str) -> str:
+    for raw, safe in _MANGLE:
+        stem = stem.replace(safe, raw)
+    return stem
+
+
+def _stems(symbol: str) -> tuple[str, ...]:
+    """Filename stems this symbol might be stored under, best guess first.
+
+    The plain name comes first because it is overwhelmingly the common case.
+    The legacy single-underscore form is still tried last: a cache written
+    before the `_AMP_` scheme may hold files under it, and failing to read one
+    would silently restart that symbol's history.
+    """
+    out = [symbol, _mangle(symbol)]
+    legacy = symbol.replace("&", "_").replace("/", "_")
+    if legacy not in out:
+        out.append(legacy)
+    return tuple(dict.fromkeys(out))
+
+
 class BarCache:
     """Read-only view over an on-disk bar cache."""
 
@@ -43,12 +93,10 @@ class BarCache:
         return self.root.exists()
 
     def _file(self, symbol: str, interval: str) -> Path | None:
-        # The writer sanitises characters that are awkward in a filename, so
-        # M&M and GVT&D are stored under a mangled stem. Try both.
         folder = self.root / interval
         if not folder.exists():
             return None
-        for stem in (symbol, symbol.replace("&", "_")):
+        for stem in _stems(symbol):
             for ext in (".parquet", ".csv.gz", ".csv"):
                 p = folder / f"{stem}{ext}"
                 if p.exists():
@@ -62,7 +110,7 @@ class BarCache:
         out = set()
         for p in folder.iterdir():
             if p.suffix in (".parquet", ".gz", ".csv"):
-                out.add(p.name.split(".")[0])
+                out.add(_unmangle(p.name.split(".")[0]))
         return sorted(out)
 
     def read(self, symbol: str, interval: str) -> list[Bar]:

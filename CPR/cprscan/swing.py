@@ -295,7 +295,9 @@ class SwingParams:
     # Counted in COMPLETED SESSIONS, not bars: 0 is today, 1 is yesterday.
     # Bars were tried first and are unusable - a single intraday dip below the
     # barrier resets a bar count, so the longest-standing names look newest.
-    # See `_cross_index`. 0 = off.
+    # See `_cross_index`. NEGATIVE = off; 0 is a real setting meaning "crossed
+    # today", which is why it cannot double as the off switch - see
+    # `_only_fresh`.
     fresh_sessions: int = 1
     support_near_pct: float = 1.5
     min_excursion_pct: float = 2.0
