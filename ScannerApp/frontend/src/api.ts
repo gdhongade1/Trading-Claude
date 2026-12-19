@@ -36,6 +36,8 @@ export interface ScannerPanel {
   max_width_pct: number;
   squeeze_cpr: string;
   max_cluster_pct: number;
+  swing_breakout: boolean;
+  min_body_frac: number;
   hits: Row[];
 }
 

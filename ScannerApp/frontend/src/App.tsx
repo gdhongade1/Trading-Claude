@@ -227,6 +227,13 @@ function describe(p: ScannerPanel): string {
     parts.push(`${cprName(p.squeeze_cpr)} CPR + SMAs within ${p.max_cluster_pct}%, price inside`);
   if (p.above_smas.length) parts.push(`above ${p.above_smas.join("/")} SMA`);
   if (p.below_smas.length) parts.push(`below ${p.below_smas.join("/")} SMA`);
+  // Last, and never omitted: these two are what separate the swing-breakout
+  // panel from the full-stack one, which shares every condition above.
+  if (p.swing_breakout) {
+    parts.push("breaks the last swing high");
+    if (p.min_body_frac > 0)
+      parts.push(`marubozu body ≥ ${Math.round(p.min_body_frac * 100)}% of range`);
+  }
   return parts.join(" · ");
 }
 

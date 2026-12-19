@@ -373,8 +373,9 @@ visible instead of silent.
 
 ## What is built
 
-**37 scanners** across four boards: ten hourly, ten daily, eleven weekly, four
-Dow reversals split across the hourly and daily boards, and two on forex.
+**40 scanners** across four boards: ten hourly, ten daily, eleven weekly, four
+Dow reversals split across the hourly and daily boards, three swing-high
+breakouts (one per NSE board), and two on forex.
 
 **The hourly board: ten scanners**, plus the two Dow entries below.
 
@@ -617,6 +618,93 @@ Only the long side is backtested, and only as a complete strategy with stops and
 sizing — `DowBreakout/README.md`: +0.514 R in the first half of the data, +0.008
 in the second, needing a wide stop. The short side is a structural mirror with no
 measurement behind it at all.
+
+### The swing-high breakout: the same candle does all three things
+
+Three more — `h_bull_swingbreak`, `d_bull_swingbreak`, `w_bull_swingbreak` —
+bringing the total to **38**, before the two forex ones below. One shape, one
+per NSE board:
+
+> price closes above all three CPRs and all three SMAs, has made a swing high,
+> and takes that swing high out with a **marubozu**.
+
+**Long only.** Every other directional scanner is mirrored per side; this one
+is not, because only the long side was asked for and a bearish mirror would be
+a list nobody requested with nothing behind it. `test_the_sides_balance_except_
+where_they_are_meant_not_to` asserts the asymmetry rather than tolerating it.
+
+#### The swing high is on the board's own timeframe
+
+Unlike the Dow scanners, which read **daily** structure whatever board they sit
+on. The request was about the same candles clearing the stack, forming the
+pivot and breaking it, so hourly means hourly pivots.
+
+That rules out reusing `dowbreak.armed_levels(require_trend=False)`, which
+computes very nearly this level — its own docstring says that without the trend
+requirement "the setup degrades to 'break the last swing high'". It is keyed by
+**session** and shifted a session, which is right for daily structure driving
+an hourly entry and wrong here: every hourly bar of a day would collapse onto
+one key. `levels.confirmed_swing_highs` is keyed by bar timestamp instead.
+
+The practical consequence is largest on the weekly board. A strength-3 weekly
+pivot is confirmed three *weeks* after it forms, so the level being broken is a
+month old by construction. That is not a defect — a pivot nobody could see yet
+is not a level anybody was watching — but it is why the weekly list is nearly
+always empty.
+
+#### Three conditions, split by what kind of thing they are
+
+The **level** is just one more thing price must be above, so `_required` adds
+it as an ordinary `Test.ABOVE` condition and `evaluate`'s existing
+`max(exceeded)` picks it up. When the swing high is the hardest level the
+candle cleared, the board's "clear by" column becomes *how far past the swing
+high this candle closed* — the number the list exists to show, obtained with no
+new arithmetic. On the daily board the previous session's CPR TC often binds
+instead, which is correct: on a name that has been rallying, yesterday's pivot
+sits above a swing high confirmed three sessions ago.
+
+The other two are properties of a **bar**, not of a level, and are checked in
+`_swing_break_ok` after the level tests pass:
+
+- **The break has to be new** — the previous bar must still have been under the
+  *same* swing high. Without it a name that broke out in November and trended
+  all December would sit on the list every day. Identical to the Dow rule, and
+  it needs no freshness window for the same reason: the schedule reads each
+  completed candle exactly once.
+- **The candle has to have a body** — bullish, and at least 70% of the bar's
+  range. A zero-range bar (real data contains them on frozen sessions) refuses
+  rather than scoring a perfect 1.0.
+
+#### Cost
+
+A pivot walk per symbol, computed **once per symbol** rather than once per mode
+and gated on some scanner actually asking — `registry.swing_strength_for`
+returns None for a board with none, and the bars are then not even read. The
+hourly board over the 218-name F&O universe: **9.4s without it, 10.9s with**.
+The 1.5s is pivot arithmetic alone, since `TickReader` has already memoised the
+bars.
+
+#### What it lists, measured
+
+As of 17–18 Dec 2026, against the settled cache: **4 names daily, 1 hourly, 0
+weekly**, against 42/44/49 for the full-stack list on the same boards. The
+filter is doing what it was asked to do.
+
+#### This is a watchlist, not a signal — and here the measurement is explicit
+
+`stack_backtest/README.md` backtested exactly this entry on Nifty 500 daily
+bars, 2012–2026. **26,724 trades, 47.0% win against the 54.8% a 2% target over
+a 1.93% stop needs, −0.262R per trade, t = −13.44**, both out-of-sample halves
+negative. Nearly half of all trades gapped through a level and one in five
+exited by gapping *through* the stop.
+
+Capping it to the five best setups a week did not rescue it under either
+definition of "best": ranking by reward:risk made it three times worse
+(−0.881R, because the tightest stops are exactly what the gaps destroy), and
+ranking the other way recovered only to −0.158R.
+
+So the list is a shape worth pulling up a chart for. Traded as a signal it lost
+money on every timeframe, stop, target and filter tried.
 
 ## The forex board: a second market
 

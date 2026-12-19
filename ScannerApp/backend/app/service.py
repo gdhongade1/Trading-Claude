@@ -215,7 +215,12 @@ def _scanner_dict(s: registry.Scanner) -> dict:
             "above_smas": list(s.above_smas), "below_smas": list(s.below_smas),
             "narrow_cpr": s.narrow_cpr, "max_width_pct": s.max_width_pct,
             "squeeze_cpr": s.squeeze_cpr,
-            "max_cluster_pct": s.max_cluster_pct}
+            "max_cluster_pct": s.max_cluster_pct,
+            # Without these two the swing-breakout panel would describe itself
+            # as plain "above every CPR and SMA" and be indistinguishable from
+            # the full-stack panel, which is a different and much longer list.
+            "swing_breakout": s.swing_breakout,
+            "min_body_frac": s.min_body_frac}
 
 
 def _freshness(cache, symbols: list[str], interval: str, probe: int = 12

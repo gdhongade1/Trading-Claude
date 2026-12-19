@@ -109,6 +109,23 @@ class Scanner:
     squeeze_smas: tuple[int, ...] = ()
     max_cluster_pct: float = 0.0
 
+    # --- Swing-high breakout ----------------------------------------------- #
+    # "Break the last swing high, on a marubozu." Two conditions that the
+    # above_/below_ sets cannot express, for two different reasons.
+    #
+    # The LEVEL can be expressed - it is one more thing price must be above -
+    # so `_required` adds it and the usual barrier arithmetic picks it up. What
+    # cannot be is the other half: that the break is NEW (the previous bar was
+    # still under the same level) and that the breaking candle has a body. Both
+    # are properties of a bar rather than of a level, so they are checked in
+    # `_swing_break_ok` after the level tests pass.
+    swing_breakout: bool = False
+    # Minimum bullish body as a fraction of the bar's range. 1.0 is a candle
+    # with no wick at all; 0.7 is the strictness `stack_backtest` measured.
+    min_body_frac: float = 0.0
+    # Pivot half-width, in bars of THIS scanner's own timeframe.
+    swing_strength: int = 3
+
     # --- Dow structure ---------------------------------------------------- #
     # Neither of the two kinds above. The level comes from `dowbreak.structure`
     # — the most recent confirmed swing high while a daily downtrend holds, or
@@ -273,7 +290,30 @@ def _required(scanner: Scanner, view) -> list[tuple[str, float, Test]] | None:
             return None
         out.append((f"SMA{period}", v, Test.BELOW))
 
+    swing = _swing_condition(scanner, view)
+    if swing is not None:
+        out.append(swing)
+    elif scanner.swing_breakout:
+        return None             # asked for, not knowable yet: refuse
+
     return out or None
+
+
+def _swing_condition(scanner: Scanner, view
+                     ) -> tuple[str, float, Test] | None:
+    """The swing high as one more level price must be above, or None.
+
+    Expressed as an ordinary condition rather than a special case, because
+    that is what it is — and because `evaluate`'s `max(exceeded)` then treats
+    it as a barrier candidate. When the swing high is the highest level the
+    candle cleared, which is the usual case for a breakout, the board's
+    "clear by" column becomes how far past it this candle closed. That is the
+    number this list exists to show, and a bespoke branch would have had to
+    reinvent it.
+    """
+    if not scanner.swing_breakout or view.swing_high is None:
+        return None
+    return ("swing high", view.swing_high, Test.ABOVE)
 
 
 def _short(interval: str) -> str:
@@ -325,6 +365,60 @@ def _squeeze(scanner: Scanner, view) -> tuple[float, float, float] | None:
     if not lo <= view.close <= hi:
         return None
     return spread, lo, hi
+
+
+def body_fraction(bar) -> float | None:
+    """Bullish body as a fraction of the bar's range, or None if not bullish.
+
+    1.0 is a candle with no wick at all - opened at its low, closed at its
+    high. A marubozu is this fraction at or above some threshold.
+
+    A bar with zero range returns None rather than 1.0. Real data does contain
+    such bars, on frozen or untraded sessions, and dividing by zero range would
+    call the flattest possible candle a perfect marubozu - the exact opposite
+    of what the pattern means.
+    """
+    span = bar.high - bar.low
+    if span <= 0:
+        return None
+    body = bar.close - bar.open
+    if body <= 0:
+        return None            # bearish or doji: not a bullish marubozu
+    return body / span
+
+
+def _swing_break_ok(scanner: Scanner, view) -> bool:
+    """The two bar-shaped conditions `_required` could not express.
+
+    ### The break has to be new
+
+    `close > swing high` alone would report every name that has ever taken its
+    last swing high and kept going, so a stock that broke out in November and
+    trended all December would sit on the list for weeks. The previous bar of
+    this timeframe must therefore still have been under the SAME level.
+
+    This is `_dow_hit`'s rule, and it needs no tunable freshness window for the
+    same reason: the schedule reads every completed candle exactly once, so a
+    break is reported on the tick that first sees it and not again.
+
+    A symbol with no previous bar is refused rather than admitted. One bar of
+    history cannot show that a level was broken on this one.
+
+    ### The candle has to have a body
+
+    A marubozu is the whole point of the request - the break should be
+    decisive, not a wick poking through. Measured on the chosen bar, which for
+    these scanners is always a completed one.
+    """
+    if not scanner.swing_breakout:
+        return True
+    level = view.swing_high
+    if level is None:
+        return False
+    if view.prev_close is None or view.prev_close > level:
+        return False
+    frac = body_fraction(view.bar)
+    return frac is not None and frac >= scanner.min_body_frac
 
 
 def _dow_hit(scanner: Scanner, view) -> Hit | None:
@@ -389,6 +483,11 @@ def evaluate(scanner: Scanner, view) -> Hit | None:
     for _, level, test in conditions:
         if not test.holds(close, level):
             return None
+
+    # Checked after the levels, not before: both of its tests are about this
+    # candle, and a candle shape means nothing on a name that failed the stack.
+    if not _swing_break_ok(scanner, view):
+        return None
 
     # Every condition holds. The binding one is the hardest to have cleared:
     # the highest level price got above, or the lowest it got below.
@@ -807,6 +906,73 @@ DOW_SCANNERS: tuple[Scanner, ...] = (
         dow=True),
 )
 
+# --- the swing-high breakout ------------------------------------------------- #
+#
+# Price clears all three CPRs and all three SMAs, makes a swing high, and then
+# takes that swing high out with a marubozu. One scanner, on all three boards.
+#
+# ### The swing high is on the board's OWN timeframe
+#
+# Unlike the Dow scanners, which always read daily structure whatever board
+# they sit on. The request was about the same candles doing all three things,
+# and the backtest measured it that way. The practical difference on the weekly
+# board is large: a strength-3 weekly pivot is confirmed three WEEKS after it
+# forms, so the level being broken is a month old by construction.
+#
+# ### CLOSED only - there is no _atc pair, and there should not be
+#
+# A marubozu is a property of a finished candle. A forming bar can still grow
+# the wick that disqualifies it, so an "about to close marubozu" list would
+# promise something it cannot know. `session.choose` refuses the same
+# substitution for the same reason.
+#
+# ### What this is worth, measured
+#
+# `stack_backtest/README.md` backtested exactly this entry on Nifty 500 daily
+# bars, 2012-2026: 26,724 trades, 47.0% win against the 54.8% a 2% target over
+# a 1.93% stop needs, -0.262R per trade, t = -13.44, both out-of-sample halves
+# negative. Capping it to the five best setups a week did not rescue it under
+# either definition of "best" - ranking by reward:risk made it three times
+# worse (-0.881R), ranking the other way recovered to -0.158R and no further.
+#
+# So this is a watchlist, in the same sense the Dow scanners are a watchlist.
+# It lists a shape worth looking at on a chart. It is not a signal, and the
+# measurement says what happens to someone who trades it as one.
+G_SWING = "Swing-high breakout"
+
+# The strictness `stack_backtest` measured, carried over rather than re-chosen
+# so the list and the numbers above describe the same candle.
+MARUBOZU = 0.7
+
+SWING_SCANNERS: tuple[Scanner, ...] = (
+    Scanner(
+        id="h_bull_swingbreak",
+        timeframe=HOURLY, side=Side.LONG, group=G_SWING,
+        label="Hourly marubozu takes out the last hourly swing high, with the "
+              "close above daily, weekly and monthly CPR and 20/50/200 SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK,
+        swing_breakout=True, min_body_frac=MARUBOZU),
+
+    Scanner(
+        id="d_bull_swingbreak",
+        timeframe=DAILY, side=Side.LONG, group=G_SWING,
+        label="Daily marubozu takes out the last daily swing high, with the "
+              "close above daily, weekly and monthly CPR and 20/50/200 daily "
+              "SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK,
+        swing_breakout=True, min_body_frac=MARUBOZU),
+
+    Scanner(
+        id="w_bull_swingbreak",
+        timeframe=WEEKLY, side=Side.LONG, group=G_SWING,
+        label="Weekly marubozu takes out the last weekly swing high, with the "
+              "close above daily, weekly and monthly CPR and 20/50/200 weekly "
+              "SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK,
+        swing_breakout=True, min_body_frac=MARUBOZU),
+)
+
+
 # --- the forex board --------------------------------------------------------- #
 #
 # Two scanners, not twenty. The request was specific: the only forex list wanted
@@ -838,13 +1004,33 @@ FOREX_SCANNERS: tuple[Scanner, ...] = (
 )
 
 SCANNERS = (SCANNERS + DAILY_SCANNERS + WEEKLY_SCANNERS + DOW_SCANNERS
-            + FOREX_SCANNERS)
+            + SWING_SCANNERS + FOREX_SCANNERS)
 
 BY_ID = {s.id: s for s in SCANNERS}
 
 
 def for_timeframe(timeframe: str) -> tuple[Scanner, ...]:
     return tuple(s for s in SCANNERS if s.timeframe == timeframe)
+
+
+def swing_strength_for(timeframe: str) -> int | None:
+    """The pivot half-width this board needs, or None if no scanner asks.
+
+    None is what the runner gates on, so a board with no swing-high scanner
+    never pays for the pivot walk - the same bargain `dow_sides` strikes.
+
+    Raises rather than guessing if two scanners on one board want different
+    strengths: they would need two walks, and silently serving both from one
+    would put a list under a heading that does not describe it.
+    """
+    wanted = {s.swing_strength for s in for_timeframe(timeframe)
+              if s.swing_breakout}
+    if not wanted:
+        return None
+    if len(wanted) > 1:
+        raise ValueError(f"{timeframe} scanners ask for swing strengths "
+                         f"{sorted(wanted)}; one walk serves one strength")
+    return wanted.pop()
 
 
 def sma_periods_for(timeframe: str) -> tuple[int, ...]:

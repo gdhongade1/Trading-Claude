@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from unittest import mock
+
 import pytest
-from conftest import FRIDAY, at, bar
+from conftest import FRIDAY, FakeBar, at, bar
 
 from app.levels import SymbolView
 from app.registry import (
@@ -15,6 +18,7 @@ from app.registry import (
     evaluate,
     for_timeframe,
     sma_periods_for,
+    swing_strength_for,
 )
 from app.session import DAILY, HOURLY, MONTHLY, WEEKLY, BarChoice
 
@@ -396,6 +400,7 @@ def test_every_hourly_scanner_in_the_requested_list_is_present():
         "h_narrow_weekly_cpr",                      # narrow MONTHLY is on the
         "h_squeeze",                                # daily board - see below
         "h_bull_dowbreak", "h_bear_dowbreak",       # Dow reversal, daily pivots
+        "h_bull_swingbreak",                        # long only - see below
     }
     assert {s.id for s in for_timeframe(HOURLY)} == expected
 
@@ -405,7 +410,11 @@ def test_the_sides_balance_except_where_they_are_meant_not_to():
     longs = sum(1 for s in hourly if s.side is Side.LONG)
     shorts = sum(1 for s in hourly if s.side is Side.SHORT)
     neutral = sum(1 for s in hourly if s.side is Side.NEUTRAL)
-    assert longs == shorts, "every directional scanner is mirrored"
+    assert longs == shorts + 1, (
+        "every directional scanner is mirrored EXCEPT the swing-high "
+        "breakout, which was asked for long-only. A bearish mirror would be "
+        "a list nobody requested and nothing measured")
+    assert BY_ID["h_bull_swingbreak"].side is Side.LONG
     assert neutral == 2, "narrow weekly and squeeze - once each"
 
 
@@ -504,6 +513,7 @@ def test_every_daily_scanner_in_the_requested_list_is_present():
         "d_narrow_monthly_cpr",
         "d_squeeze",
         "d_bull_dowbreak", "d_bear_dowbreak",
+        "d_bull_swingbreak",
     }
     assert {s.id for s in for_timeframe(DAILY)} == expected
 
@@ -550,7 +560,8 @@ def test_the_daily_sides_balance():
     daily = for_timeframe(DAILY)
     longs = sum(1 for s in daily if s.side is Side.LONG)
     shorts = sum(1 for s in daily if s.side is Side.SHORT)
-    assert longs == shorts == 5
+    # The one unmirrored scanner is the swing-high breakout, long only.
+    assert shorts == 5 and longs == 6
     assert sum(1 for s in daily if s.side is Side.NEUTRAL) == 2
 
 
@@ -788,3 +799,147 @@ def test_the_weekly_board_has_no_dow_scanner():
     assert [s.id for s in for_timeframe(WEEKLY) if s.dow] == []
     for timeframe in (HOURLY, DAILY):
         assert len([s for s in for_timeframe(timeframe) if s.dow]) == 2
+
+
+# --- the swing-high breakout ------------------------------------------------ #
+#
+# Three conditions on top of the full stack: a confirmed swing high exists, the
+# close is above it, and the breaking candle is a marubozu. Each is tested for
+# the refusal as well as the hit, because a scanner that fires too easily is
+# indistinguishable, on the board, from a market offering a lot of setups.
+
+# A swing high at 95 sits below the 100 close and above the 90 SMA, so in the
+# default view it is the BINDING level - which is the case worth pinning.
+SWING = 95.0
+
+
+def _marubozu(close=100.0, open_=92.0, high=None, low=None):
+    """A candle with a body, which `conftest.bar` deliberately does not make."""
+    high = close if high is None else high
+    low = open_ if low is None else low
+    return FakeBar(ts=at(FRIDAY, 11, 15), open=open_, high=high, low=low,
+                   close=close)
+
+
+def _swing_view(bar_=None, swing_high=SWING, prev_close=93.0, **kw):
+    view = _view(**kw)
+    return replace(view, bar=bar_ if bar_ is not None else _marubozu(),
+                   swing_high=swing_high, prev_close=prev_close)
+
+
+def test_the_swing_breakout_fires_when_all_three_conditions_hold():
+    hit = evaluate(BY_ID["d_bull_swingbreak"], _swing_view())
+    assert hit is not None
+    assert hit.barrier_name == "swing high"
+    assert hit.barrier == SWING
+    # 100 is 5% above 95, measured as a fraction of the close.
+    assert hit.distance_pct == pytest.approx(5.0)
+
+
+def test_the_swing_high_is_only_the_barrier_when_it_is_the_hardest_level():
+    """A swing high UNDER the 200 SMA is cleared more easily than the average,
+    so the average binds. The barrier is whichever was hardest, not whichever
+    condition is newest."""
+    hit = evaluate(BY_ID["d_bull_swingbreak"],
+                   _swing_view(swing_high=82.0, prev_close=81.0,
+                               smas={20: 90.0, 50: 85.0, 200: 88.0}))
+    assert hit is not None and hit.barrier_name == "SMA20"
+
+
+def test_a_break_that_already_happened_last_bar_is_not_reported_again():
+    """Without this a name that broke out in November and trended all December
+    would sit on the list every day. Same rule as the Dow scanners."""
+    assert evaluate(BY_ID["d_bull_swingbreak"],
+                    _swing_view(prev_close=99.0)) is None
+
+
+def test_a_previous_close_exactly_on_the_level_still_counts_as_a_break():
+    """Strict both ways, matching `Test.ABOVE`: sitting ON the level is not
+    being above it, so the level had not been taken out yet."""
+    assert evaluate(BY_ID["d_bull_swingbreak"],
+                    _swing_view(prev_close=SWING)) is not None
+
+
+def test_a_symbol_with_no_previous_bar_is_refused():
+    """One bar of history cannot show that a level was broken on this one."""
+    assert evaluate(BY_ID["d_bull_swingbreak"],
+                    _swing_view(prev_close=None)) is None
+
+
+def test_no_confirmed_swing_high_yet_refuses():
+    assert evaluate(BY_ID["d_bull_swingbreak"],
+                    _swing_view(swing_high=None)) is None
+
+
+@pytest.mark.parametrize("bar_,why", [
+    (_marubozu(close=100.0, open_=99.0, low=90.0), "body only 10% of range"),
+    (_marubozu(close=100.0, open_=100.0, low=90.0), "doji: no body at all"),
+    (FakeBar(ts=at(FRIDAY, 11, 15), open=100.0, high=100.0, low=100.0,
+             close=100.0), "zero range: not a perfect marubozu"),
+    (_marubozu(close=100.0, open_=104.0, high=105.0, low=99.0), "bearish"),
+])
+def test_a_candle_without_a_body_refuses(bar_, why):
+    assert evaluate(BY_ID["d_bull_swingbreak"], _swing_view(bar_)) is None, why
+
+
+def test_the_threshold_is_the_one_the_backtest_measured():
+    """0.7 exactly: a body at the threshold passes, one just under does not."""
+    scanner = BY_ID["d_bull_swingbreak"]
+    assert scanner.min_body_frac == 0.7
+    # Range 10, body 7.
+    assert evaluate(scanner, _swing_view(
+        _marubozu(close=100.0, open_=93.0, low=90.0))) is not None
+    # Range 10, body 6.9.
+    assert evaluate(scanner, _swing_view(
+        _marubozu(close=100.0, open_=93.1, low=90.0))) is None
+
+
+def test_the_stack_still_has_to_be_cleared():
+    """The candle shape is an extra condition, never a substitute for one."""
+    assert evaluate(BY_ID["d_bull_swingbreak"],
+                    _swing_view(smas={20: 90.0, 50: 85.0, 200: 120.0})) is None
+    assert evaluate(BY_ID["d_bull_swingbreak"], _swing_view(
+        cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR, MONTHLY: HIGH_CPR})) is None
+
+
+def test_the_full_stack_scanner_ignores_the_swing_high_entirely():
+    """Only scanners that ask get the extra conditions: `h_bull_full` must keep
+    firing on a view whose previous bar was already above the swing high."""
+    hit = evaluate(BY_ID["h_bull_full"], _swing_view(prev_close=99.0))
+    assert hit is not None and hit.barrier_name == "SMA20"
+
+
+def test_there_is_one_on_each_board_and_all_are_closed_and_long():
+    ids = {t: [s for s in for_timeframe(t) if s.swing_breakout]
+           for t in (HOURLY, DAILY, WEEKLY)}
+    assert {t: len(v) for t, v in ids.items()} == {HOURLY: 1, DAILY: 1,
+                                                   WEEKLY: 1}
+    for scanners in ids.values():
+        s = scanners[0]
+        # A forming bar can still grow the wick that disqualifies it, so an
+        # "about to close marubozu" list would promise what it cannot know.
+        assert s.mode is Mode.CLOSED
+        assert s.side is Side.LONG
+        assert s.above_cprs and s.above_smas
+
+
+def test_the_forex_board_has_none():
+    assert [s for s in for_timeframe("forex") if s.swing_breakout] == []
+
+
+def test_the_pivot_walk_is_requested_once_per_board():
+    for timeframe in (HOURLY, DAILY, WEEKLY):
+        assert swing_strength_for(timeframe) == 3
+    assert swing_strength_for("forex") is None
+
+
+def test_two_strengths_on_one_board_is_an_error_not_a_silent_choice():
+    """One walk serves one strength. Serving two lists from it would put one of
+    them under a heading that does not describe it."""
+    clash = (Scanner(id="x1", timeframe="x", side=Side.LONG, label="a",
+                     above_smas=(20,), swing_breakout=True, swing_strength=3),
+             Scanner(id="x2", timeframe="x", side=Side.LONG, label="b",
+                     above_smas=(20,), swing_breakout=True, swing_strength=5))
+    with mock.patch("app.registry.SCANNERS", clash):
+        with pytest.raises(ValueError, match="swing strengths"):
+            swing_strength_for("x")

@@ -200,20 +200,25 @@ def settled_gap(cache, symbols: list[str], interval: str, today: date,
 def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                  modes: set, board, now: datetime,
                  periods: tuple[int, ...],
-                 dow_sides: tuple[str, ...] = ()) -> None:
+                 dow_sides: tuple[str, ...] = (),
+                 swing_strength: int | None = None) -> None:
     """Build one view per mode and test every scanner against its own mode.
 
     Two scanners differing only in mode (`h_bull_full` and `h_bull_full_atc`)
     must each get their own bar, never a shared one — that substitution is
     exactly what `session.choose` refuses to make.
     """
-    # Once per symbol, not once per mode: the Dow structure is keyed by session
-    # and does not depend on which bar is being read.
+    # Once per symbol, not once per mode. The Dow structure is keyed by session
+    # and the swing highs by bar timestamp; neither depends on which bar is
+    # being read, and each costs a full pivot walk over the series.
     dow = levels.dow_structure(reader, symbol, dow_sides)
+    swings = levels.swing_highs_for(reader, symbol, board.interval,
+                                    wanted=swing_strength is not None,
+                                    strength=swing_strength or 3)
     views: dict[Mode, levels.SymbolView | None] = {
         mode: levels.build(symbol, reader, board.interval, now,
                            sma_periods=periods, forming=mode.forming, dow=dow,
-                           market=board.market)
+                           swing_highs=swings, market=board.market)
         for mode in modes
     }
     built = [v for v in views.values() if v is not None]
@@ -343,9 +348,16 @@ def run(board, cache, symbols: list[str], now: datetime, *,
                 f"{daily_newest}, before the {newest} session being scanned, "
                 f"so nothing is armed for it. Run the EOD fetch.")
 
+    # Same bargain as `dow_sides`: None means no scanner on this board asks for
+    # swing highs, so no symbol pays for the pivot walk. Measured on the hourly
+    # board over the 218-name F&O universe, which is the most expensive case:
+    # 9.4s without it, 10.9s with. The bars are already memoised by TickReader,
+    # so the 1.5s is the pivot arithmetic and nothing else.
+    swing_strength = registry.swing_strength_for(board.id)
+
     for symbol in symbols:
         _scan_symbol(out, symbol, reader, scanners, modes, board, now,
-                     periods, dow_sides)
+                     periods, dow_sides, swing_strength)
 
     _warn_about_the_universe(out, len(symbols), periods)
 

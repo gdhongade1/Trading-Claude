@@ -44,6 +44,10 @@ from .session import DAILY, MONTHLY, NSE, WEEKLY, BarChoice, Market, choose
 
 from cprscan.indicator import Cpr, cpr_from, last_completed   # noqa: E402
 from dowbreak.structure import Armed, armed_levels             # noqa: E402
+from llreclaim.indicators.pivots import (                      # noqa: E402
+    PivotDetector,
+    PivotKind,
+)
 
 # The CPRs every scanner may ask about. Derived weekly/monthly come from the
 # daily series via CPR's own `derive.py`, which is why they cannot disagree
@@ -63,10 +67,14 @@ class SymbolView:
     # dowbreak's side ("long"/"short") -> the Dow level armed for this bar's
     # session. Absent when no trend holds, or while the pivots are warming up.
     dow: dict[str, Armed] = field(default_factory=dict)
-    # The close of the PREVIOUS bar of this timeframe. Only the Dow scanners
-    # read it, to tell a break that just happened from one that happened weeks
-    # ago and never reversed.
+    # The close of the PREVIOUS bar of this timeframe. Read by the Dow
+    # scanners and by the swing-high breakout, to tell a break that just
+    # happened from one that happened weeks ago and never reversed.
     prev_close: float | None = None
+    # The most recent swing high on THIS timeframe that was already confirmed
+    # when the chosen bar closed. None while the pivots are warming up, which
+    # the scanners read as a refusal.
+    swing_high: float | None = None
 
     @property
     def close(self) -> float:
@@ -134,10 +142,72 @@ def dow_structure(cache, symbol: str, sides: tuple[str, ...]
     return {side: armed_levels(daily, side=side) for side in sides}
 
 
+def confirmed_swing_highs(bars: list, strength: int = 3) -> dict:
+    """bar timestamp -> the most recent swing high knowable AT that close.
+
+    ### Why it is streamed, and why the lag is the point
+
+    `PivotDetector` has no batch API on purpose. A swing high at bar `i` with
+    strength N is not confirmable until bar `i+N` closes, so a function handed
+    the whole series would hand back pivots from the future. Feeding it forward
+    one bar at a time and recording what is confirmed *so far* is what makes
+    this safe to compare a close against.
+
+    The consequence is worth stating rather than apologising for: the level is
+    the last swing high **confirmed `strength` bars ago or earlier**, not the
+    highest high since. A pivot nobody could see yet is not a level anybody was
+    watching for a break of.
+
+    ### Why this is keyed by timestamp, not by session
+
+    `dowbreak.armed_levels(require_trend=False)` computes almost this level —
+    its own docstring says that without the trend requirement "the setup
+    degrades to 'break the last swing high'". It cannot be reused here because
+    it is keyed by SESSION and shifted one session, which is right for daily
+    structure driving an hourly entry and wrong for a swing high taken from the
+    board's own bars: every hourly bar of a day would collapse onto one key.
+
+    ### There is a twin of this function, deliberately
+
+    `stack_backtest/data.py` has the same walk, because the research package is
+    pinned to the results it measured and should not start importing the live
+    server. `backend/tests/test_levels.py` asserts the two agree bar for bar,
+    so a drift fails a test instead of quietly putting a board and the backtest
+    that justified it on different definitions.
+    """
+    out: dict = {}
+    detector = PivotDetector(strength=strength)
+    latest: float | None = None
+    for bar in bars:
+        for pivot in detector.update(bar):
+            if pivot.kind is PivotKind.HIGH:
+                latest = pivot.price
+        out[bar.ts] = latest
+    return out
+
+
+def swing_highs_for(cache, symbol: str, interval: str, wanted: bool,
+                    strength: int = 3) -> dict:
+    """`confirmed_swing_highs` over one symbol's bars, or {} if unwanted.
+
+    Gated the way `dow_structure` is gated. The walk costs about 1.5 seconds
+    across the F&O universe on the hourly board - small, because `TickReader`
+    has already memoised the bars, but not nothing, and a board with no
+    swing-high scanner should not pay it.
+    """
+    if not wanted:
+        return {}
+    bars = cache.read(symbol, interval)
+    if not bars:
+        return {}
+    return confirmed_swing_highs(bars, strength)
+
+
 def build(symbol: str, cache, timeframe: str, now, *,
           sma_periods: tuple[int, ...] = (20, 50, 200),
           forming: bool = False,
           dow: dict[str, dict[date, Armed]] | None = None,
+          swing_highs: dict | None = None,
           market: Market = NSE) -> SymbolView | None:
     """Everything one scanner needs, or None when the symbol cannot be tested.
 
@@ -164,4 +234,8 @@ def build(symbol: str, cache, timeframe: str, now, *,
     return SymbolView(symbol=symbol, bar=bar, choice=choice,
                       cprs=cprs_in_force(cache, symbol, bar.session),
                       smas=smas, dow=armed,
-                      prev_close=upto[-2].close if len(upto) > 1 else None)
+                      prev_close=upto[-2].close if len(upto) > 1 else None,
+                      # Keyed by the bar's own timestamp, so a forming bar gets
+                      # the pivots confirmed before IT and a completed bar gets
+                      # the pivots confirmed before IT - never each other's.
+                      swing_high=(swing_highs or {}).get(bar.ts))
