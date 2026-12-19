@@ -67,9 +67,20 @@ def _fire(service: Service, interval: str) -> None:
         log.exception("%s tick failed", interval)
 
 
-def _settle(settings: Settings) -> None:
-    """The post-close cache refresh. Never raises; see settle.py."""
-    report = settle.run(settings)
+def _settle(settings: Settings, now: datetime | None = None) -> None:
+    """The post-close cache refresh. Never raises; see settle.py.
+
+    `now` is passed through to `settle.run` rather than left to the clock
+    inside it, for the reason every other entry point in this app takes one:
+    a decision that reads the wall clock can only be tested on a day the clock
+    agrees with. `settle.run` was already injectable and this caller was not,
+    so the one test that goes through here failed every weekend - correctly
+    skipping, and asserting it had not.
+
+    APScheduler calls this with `args=[settings]`, so the real schedule leaves
+    it None and `settle.run` reads the clock, exactly as before.
+    """
+    report = settle.run(settings, now)
     LAST_SETTLE["report"] = report.as_dict()
     if not report.ok and not report.skipped:
         log.error("settle finished with failures: %s", report.as_dict())

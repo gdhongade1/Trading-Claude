@@ -194,7 +194,36 @@ def test_the_settle_fires_after_every_hourly_tick(settings):
 def test_the_last_settle_is_exposed_for_health(settings, monkeypatch):
     monkeypatch.setattr(subprocess, "run", FakeRun())
     schedule.LAST_SETTLE.clear()
-    schedule._settle(settings)
+    schedule._settle(settings, at(FRIDAY, 16, 15))
     report = schedule.LAST_SETTLE["report"]
     assert report["ok"] is True
     assert [i["interval"] for i in report["intervals"]] == [HOURLY, DAILY]
+
+
+def test_a_settle_on_a_non_trading_day_is_recorded_as_skipped(settings,
+                                                              monkeypatch):
+    """The other half of the clock, and the one that used to fail this file
+    every weekend: `_settle` must still publish a report when it declines to
+    run, or /api/health would show the previous weekday's settle as current."""
+    monkeypatch.setattr(subprocess, "run", FakeRun())
+    schedule.LAST_SETTLE.clear()
+    schedule._settle(settings, at(SATURDAY, 16, 15))
+    report = schedule.LAST_SETTLE["report"]
+    assert report["ok"] is False
+    assert "Saturday" in report["skipped"]
+    assert report["intervals"] == []
+
+
+def test_the_scheduled_settle_still_reads_the_clock(settings, monkeypatch):
+    """`now` is optional, so APScheduler's `args=[settings]` call is unchanged
+    and the live schedule behaves exactly as it did."""
+    seen = []
+
+    def spy(_settings, now=None):
+        seen.append(now)
+        return settle.SettleReport(fired_at=at(FRIDAY, 16, 15))
+
+    monkeypatch.setattr(settle, "run", spy)
+    schedule.LAST_SETTLE.clear()
+    schedule._settle(settings)
+    assert seen == [None]
