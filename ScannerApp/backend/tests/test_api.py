@@ -109,13 +109,16 @@ def test_every_row_says_which_bar_it_came_from(client, service):
 
 
 def test_rows_are_ordered_closest_to_the_barrier_first(client, service):
-    _store_run(service, hits=[_hit("FAR", distance=8.0),
-                              _hit("NEAR", distance=0.2),
-                              _hit("MID", distance=3.0)])
+    # Real F&O names, because the board filters rows to the selected universe
+    # and invented tickers belong to none of them. NMDC is in F&O but NOT in
+    # Nifty 50, which the universe-filter tests below rely on.
+    _store_run(service, hits=[_hit("RELIANCE", distance=8.0),
+                              _hit("INFY", distance=0.2),
+                              _hit("NMDC", distance=3.0)])
     body = client.get("/api/scans/latest?timeframe=hourly").json()
     rows = next(s for s in body["scanners"]
                 if s["id"] == "h_bull_full")["hits"]
-    assert [r["symbol"] for r in rows] == ["NEAR", "MID", "FAR"]
+    assert [r["symbol"] for r in rows] == ["INFY", "NMDC", "RELIANCE"]
 
 
 def test_a_stale_board_says_so_and_names_both_runs(client, service):
@@ -226,3 +229,103 @@ def test_health_survives_a_broken_cache(tmp_path):
     api.use(svc)
     body = TestClient(app).get("/api/health").json()
     assert "cache gone" in body["cache_error"]
+
+
+# --- the universe filter ----------------------------------------------------- #
+#
+# The board scans the UNION of the offered universes once and filters rows by
+# membership when they are read. These assert the two halves of that bargain:
+# the filter actually filters, and nothing disappears without being said.
+
+def test_the_offered_universes_are_all_inside_what_is_scanned():
+    """The invariant the whole design rests on.
+
+    If a universe were offered as a filter but not covered by the scan, its
+    panel would come back empty and read as a quiet market. Asserted against
+    the real config, because that is where the mistake would be made.
+    """
+    scanned = set(config.scan_universe())
+    for name in config.offered():
+        members = set(config.universe(name))
+        assert members <= scanned, (
+            f"{name} has {len(members - scanned)} symbol(s) outside the "
+            f"scanned union")
+
+
+def test_the_nifty_tiers_nest_inside_each_other():
+    """Not a config test - a property of the OUTPUT the user will check.
+    Nifty 50's list must be a subset of Nifty 100's, and so on up."""
+    tiers = ["nifty50", "nifty100", "nifty200", "nifty500"]
+    sets = [set(config.universe(t)) for t in tiers]
+    for small, big, a, b in zip(sets, sets[1:], tiers, tiers[1:]):
+        assert small <= big, f"{a} is not contained in {b}"
+
+
+def test_the_filter_keeps_only_names_in_the_chosen_universe(client, service):
+    # NMDC is in F&O but not in Nifty 50; RELIANCE is in both.
+    _store_run(service, hits=[_hit("RELIANCE"), _hit("NMDC")])
+
+    def symbols(universe):
+        body = client.get(
+            f"/api/scans/latest?timeframe=hourly&universe={universe}").json()
+        rows = next(s for s in body["scanners"]
+                    if s["id"] == "h_bull_full")["hits"]
+        return {r["symbol"] for r in rows}
+
+    assert symbols("fno") == {"RELIANCE", "NMDC"}
+    assert symbols("nifty50") == {"RELIANCE"}
+
+
+def test_the_board_says_which_universe_it_filtered_to(client, service):
+    _store_run(service, hits=[_hit("RELIANCE")])
+    body = client.get(
+        "/api/scans/latest?timeframe=hourly&universe=nifty50").json()
+    assert body["universe"] == "nifty50"
+    assert body["universe_size"] == 50
+    # What this run covered, which the fixture narrows - distinct from what
+    # the buttons can ever show, which the config fixes.
+    assert body["scanned_universe"] == len(service.symbols)
+    assert "nifty50" in body["universes"]
+
+
+def test_no_universe_given_uses_the_configured_default(client, service):
+    _store_run(service, hits=[_hit("RELIANCE")])
+    body = client.get("/api/scans/latest?timeframe=hourly").json()
+    assert body["universe"] == config.settings().universe
+
+
+def test_an_unknown_universe_is_a_readable_error_not_an_empty_board(client,
+                                                                   service):
+    """An empty board is indistinguishable from a quiet market. This is the one
+    case where the app knows the difference, so it says so."""
+    _store_run(service, hits=[_hit("RELIANCE")])
+    resp = client.get("/api/scans/latest?timeframe=hourly&universe=nifty7")
+    assert resp.status_code == 400
+    assert "nifty7" in resp.json()["detail"]
+    assert "nifty50" in resp.json()["detail"]
+
+
+def test_a_row_no_filter_can_show_is_reported_rather_than_vanishing(client,
+                                                                   service):
+    """Drift: a stored run naming a symbol that is in none of the offered
+    universes. It disappears under all five buttons, so the board says why."""
+    _store_run(service, hits=[_hit("RELIANCE"), _hit("DELISTEDCO")])
+    body = client.get("/api/scans/latest?timeframe=hourly").json()
+    notes = body["universe_notes"]
+    assert len(notes) == 1
+    assert "DELISTEDCO" in notes[0]
+    assert "universe.offer" in notes[0]
+
+
+def test_a_clean_run_carries_no_drift_note(client, service):
+    _store_run(service, hits=[_hit("RELIANCE")])
+    body = client.get("/api/scans/latest?timeframe=hourly").json()
+    assert body["universe_notes"] == []
+
+
+def test_the_universes_endpoint_lists_the_buttons_and_the_default(client,
+                                                                 service):
+    body = client.get("/api/universes").json()
+    assert body["universes"] == list(config.offered())
+    assert body["default"] == config.settings().universe
+    assert body["scanned"] == len(service.symbols)

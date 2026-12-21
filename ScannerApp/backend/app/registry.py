@@ -46,6 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+from . import llcrc
 from .boards import FOREX_BOARD
 from .session import DAILY, HOURLY, MONTHLY, WEEKLY
 
@@ -125,6 +126,17 @@ class Scanner:
     min_body_frac: float = 0.0
     # Pivot half-width, in bars of THIS scanner's own timeframe.
     swing_strength: int = 3
+
+    # --- LL CRC: the lower-low reclaim --------------------------------------- #
+    # "" | "triggered" | "armed". The pattern comes from LLReclaim's engine via
+    # `llcrc.py`; this field only says which end of it the list wants.
+    #
+    #   triggered  the final Close is in - the pattern completed on this bar
+    #   armed      the Retest is in and the trigger close has not happened yet
+    #
+    # Combines freely with the CPR and SMA sets, which is the whole of the
+    # second requested scanner: LL CRC plus "above everything".
+    llcrc: str = ""
 
     # --- Dow structure ---------------------------------------------------- #
     # Neither of the two kinds above. The level comes from `dowbreak.structure`
@@ -246,7 +258,29 @@ class Test(str, Enum):
 
 
 def _required(scanner: Scanner, view) -> list[tuple[str, float, Test]] | None:
-    """(name, level, test) for every condition, or None if any is unknowable."""
+    """(name, level, test) for every condition, or None if any is unknowable.
+
+    Assembled from four contributors rather than inline, so each one can be
+    read against the condition it expresses. None from ANY of them propagates:
+    a scanner that asks about a level which does not exist yet refuses
+    outright, and does not fall back to the conditions that do exist.
+    """
+    parts: list[list[tuple[str, float, Test]] | None] = [
+        _cpr_conditions(scanner, view),
+        _sma_conditions(scanner, view),
+        _structure_conditions(scanner, view),
+    ]
+    out: list[tuple[str, float, Test]] = []
+    for part in parts:
+        if part is None:
+            return None
+        out.extend(part)
+    return out or None
+
+
+def _cpr_conditions(scanner: Scanner, view
+                    ) -> list[tuple[str, float, Test]] | None:
+    """The three CPR sets, or None when a named CPR does not exist yet."""
     out: list[tuple[str, float, Test]] = []
 
     for interval in scanner.above_cprs:
@@ -278,6 +312,14 @@ def _required(scanner: Scanner, view) -> list[tuple[str, float, Test]] | None:
         else:
             out.append((f"{_short(interval)} TC", cpr.tc, Test.NOT_ABOVE))
 
+    return out
+
+
+def _sma_conditions(scanner: Scanner, view
+                    ) -> list[tuple[str, float, Test]] | None:
+    """The two SMA sets, or None while any named average is still warming up."""
+    out: list[tuple[str, float, Test]] = []
+
     for period in scanner.above_smas:
         v = view.smas.get(period)
         if v is None:
@@ -290,30 +332,91 @@ def _required(scanner: Scanner, view) -> list[tuple[str, float, Test]] | None:
             return None
         out.append((f"SMA{period}", v, Test.BELOW))
 
-    swing = _swing_condition(scanner, view)
-    if swing is not None:
-        out.append(swing)
-    elif scanner.swing_breakout:
-        return None             # asked for, not knowable yet: refuse
-
-    return out or None
+    return out
 
 
-def _swing_condition(scanner: Scanner, view
-                     ) -> tuple[str, float, Test] | None:
-    """The swing high as one more level price must be above, or None.
+def _structure_conditions(scanner: Scanner, view
+                          ) -> list[tuple[str, float, Test]] | None:
+    """Levels that come from price structure rather than from a formula.
 
-    Expressed as an ordinary condition rather than a special case, because
-    that is what it is — and because `evaluate`'s `max(exceeded)` then treats
-    it as a barrier candidate. When the swing high is the highest level the
-    candle cleared, which is the usual case for a breakout, the board's
-    "clear by" column becomes how far past it this candle closed. That is the
-    number this list exists to show, and a bespoke branch would have had to
-    reinvent it.
+    The swing high and the LL reclaim trigger. Both are ordinary
+    price-vs-level conditions once the level is known; what makes them
+    different is that the level may not be knowable at all, in which case a
+    scanner that asked for it refuses.
     """
-    if not scanner.swing_breakout or view.swing_high is None:
-        return None
-    return ("swing high", view.swing_high, Test.ABOVE)
+    out: list[tuple[str, float, Test]] = []
+
+    if scanner.swing_breakout:
+        if view.swing_high is None:
+            return None
+        out.append(("swing high", view.swing_high, Test.ABOVE))
+
+    if scanner.llcrc:
+        reclaim = view.reclaim
+        if reclaim is None:
+            return None
+        # Triggered means price has closed THROUGH the LL candle's high; armed
+        # means the retest is in and that close has not happened yet, so the
+        # level is still ahead. Same level, opposite side of it.
+        test = Test.ABOVE if scanner.llcrc == llcrc.TRIGGERED else Test.NOT_ABOVE
+        out.append(("LL reclaim trigger", reclaim.trigger_level, test))
+
+    return out
+
+
+def _llcrc_ok(scanner: Scanner, view) -> bool:
+    """The part of LL CRC that is not a price-vs-level test.
+
+    ### Triggered has to mean "triggered HERE"
+
+    `state is TRIGGERED` stays true for as long as the setup sits in that
+    state, so listing on the state alone would relist a name every bar. The
+    engine already answers the right question: a `Signal` is stamped to the bar
+    after whose close the engine KNEW, and `llcrc.py` records that as
+    `triggered_here`. Same inflation the Dow and swing-break scanners each
+    guard against, same fix.
+
+    ### Armed has to be RETESTED specifically
+
+    `Test.NOT_ABOVE` alone would also admit PIVOT_MARKED and BREACHED - setups
+    that have not completed the R of CRC. Those are real and `llr.py scan`
+    lists them, but they are a different list from "the retest is in and only
+    the close is missing", and merging them would put names under a heading
+    that does not describe them.
+    """
+    if not scanner.llcrc:
+        return True
+    reclaim = view.reclaim
+    if reclaim is None:
+        return False
+    if scanner.llcrc == llcrc.TRIGGERED:
+        return bool(reclaim.triggered_here)
+    return reclaim.is_armed
+
+
+def _llcrc_hit(scanner: Scanner, view) -> Hit:
+    """A hit whose headline level is the reclaim trigger, not the barrier.
+
+    A deliberate override of `evaluate`'s `max(exceeded)`, and the reason is
+    worth stating: on the stack-filtered variants the 200 SMA is usually the
+    highest level cleared, so the generic barrier logic would report the
+    average and bury the reclaim level — the one number these panels exist to
+    show. The CPR and SMA conditions are still fully TESTED; they just do not
+    get to name the row.
+
+    `clear by` when the close is already through the level, `room to` when it
+    is still ahead, so the column header says which without the reader having
+    to know the scanner.
+    """
+    reclaim = view.reclaim
+    level = reclaim.trigger_level
+    triggered = scanner.llcrc == llcrc.TRIGGERED
+    distance = abs(view.close - level) / view.close * 100.0
+    return Hit(symbol=view.symbol, scanner_id=scanner.id, close=view.close,
+               barrier=level, barrier_name="LL reclaim trigger",
+               distance_pct=distance,
+               metric_name="clear by" if triggered else "room to",
+               bar_label=view.choice.label)
 
 
 def _short(interval: str) -> str:
@@ -488,13 +591,27 @@ def evaluate(scanner: Scanner, view) -> Hit | None:
     # candle, and a candle shape means nothing on a name that failed the stack.
     if not _swing_break_ok(scanner, view):
         return None
+    if not _llcrc_ok(scanner, view):
+        return None
 
-    # Every condition holds. The binding one is the hardest to have cleared:
-    # the highest level price got above, or the lowest it got below.
-    #
-    # Only the STRICT tests are candidates. A level price has merely not
-    # reached — "short of the monthly" — was never cleared, so naming it the
-    # barrier would report a level the trade has not passed as though it had.
+    # The reclaim lists name their own row - see `_llcrc_hit`.
+    if scanner.llcrc:
+        return _llcrc_hit(scanner, view)
+
+    return _barrier_hit(scanner, view, conditions)
+
+
+def _barrier_hit(scanner: Scanner, view, conditions) -> Hit:
+    """The hit for an ordinary price-vs-level scanner.
+
+    The binding condition is the hardest to have cleared: the highest level
+    price got above, or the lowest it got below.
+
+    Only the STRICT tests are candidates. A level price has merely not
+    reached — "short of the monthly" — was never cleared, so naming it the
+    barrier would report a level the trade has not passed as though it had.
+    """
+    close = view.close
     exceeded = [(n, v) for n, v, t in conditions if t is Test.ABOVE]
     undercut = [(n, v) for n, v, t in conditions if t is Test.BELOW]
     if exceeded:
@@ -973,6 +1090,109 @@ SWING_SCANNERS: tuple[Scanner, ...] = (
 )
 
 
+# --- LL CRC: the lower-low reclaim ------------------------------------------- #
+#
+# Lower Low, Close through that candle's high, Retest down inside it, Close
+# through again. Twelve scanners: two lists (the pattern alone, and the pattern
+# filtered to names already above every CPR and every SMA), each in two states
+# (completed and armed), on each of the three boards.
+#
+# ### The pattern is LLReclaim's, not this file's
+#
+# `llcrc.py` feeds this app's bars to `LLReclaimEngine` and records what it
+# knew at each bar's close. The state machine is not reimplemented here, which
+# matters more than it saves: a second definition of the strategy would
+# disagree with the first on the one bar every scan is about. Verified against
+# `llr.py scan --interval 1d` on 2026-12-17 - all six of its "about to trigger"
+# names matched number for number, including both SWEPT tags, and both agreed
+# on 10 live setups and 0 triggered.
+#
+# ### Why "armed" is a separate list rather than a looser version of the first
+#
+# A completed CRC has already had its trigger close, so the move is underway by
+# the time the board shows it. The armed list is the one still ahead of you:
+# the retest is in and only the final close is missing. They are different
+# propositions and they get different metric columns - "clear by" for the
+# completed, "room to" for the armed.
+#
+# ### What this is worth, measured - and this one is NOT like the others
+#
+# `LLReclaim/README.md`: the **daily long** with the `swing_structure` trend
+# filter, on Nifty 500, returns **+0.228 R/trade over 777 portfolio trades,
+# t = +4.11, PF 1.35**, net of delivery costs, and beats a random-entry control
+# in all four sub-periods. It is the one setup in this toolchain with a
+# positive measurement behind it, which is why `llcrc.py` pins the same trend
+# filter rather than choosing its own.
+#
+# That result is DAILY and LONG. The hourly and weekly boards run the same
+# engine on different bars and carry no such measurement; LLReclaim's own
+# summary table records the 15m variants as not working. Treat those two as
+# watchlists.
+#
+# ### The stack-filtered pair is RARE, and that is structural
+#
+# Measured over the full daily history of all 497 symbols:
+#
+#     triggered         2652 occurrences, 94 of them above the whole stack (3.5%)
+#     armed (retested) 10892 occurrences,  4 of them above the whole stack (0.04%)
+#
+# The cause is not a bug, it is the two conditions pulling opposite ways. The
+# engine needs `SwingStructureTrend` to confirm a DOWNTREND — three consecutive
+# lower highs and lower lows — before it will arm a long, and a name in that
+# condition is nearly always below its own moving averages. Requiring it to be
+# above all three CPRs and all three SMAs asks for the reversal and the trend
+# to be true at once.
+#
+# `_full` still fires about seven times a year across the universe, which is a
+# real if thin list. `_full_armed` fired four times in fourteen years and is
+# empty for practical purposes: an armed setup sits BELOW its trigger level by
+# definition, so the whole stack would have to sit under the retest low. Both
+# are kept because both were asked for, and the numbers above are recorded here
+# so an empty panel reads as "this is a rare shape" rather than "the scan is
+# broken".
+G_LLCRC = "LL reclaim (LL CRC)"
+G_LLCRC_STACK = "LL CRC + CPR + MA"
+
+_LLCRC_BOARDS = ((HOURLY, "h", "hourly"), (DAILY, "d", "daily"),
+                 (WEEKLY, "w", "weekly"))
+
+LLCRC_SCANNERS: tuple[Scanner, ...] = tuple(
+    scanner
+    for board, prefix, word in _LLCRC_BOARDS
+    for scanner in (
+        Scanner(
+            id=f"{prefix}_bull_llcrc",
+            timeframe=board, side=Side.LONG, group=G_LLCRC,
+            label=f"LL CRC complete - {word} close back through the lower-low "
+                  f"candle's high after retesting it",
+            llcrc=llcrc.TRIGGERED),
+
+        Scanner(
+            id=f"{prefix}_bull_llcrc_armed",
+            timeframe=board, side=Side.LONG, group=G_LLCRC,
+            label=f"LL CRC armed - retested the lower-low candle's high on the "
+                  f"{word} chart, awaiting the close through it",
+            llcrc=llcrc.ARMED),
+
+        Scanner(
+            id=f"{prefix}_bull_llcrc_full",
+            timeframe=board, side=Side.LONG, group=G_LLCRC_STACK,
+            label=f"LL CRC complete on the {word} chart, with the close above "
+                  f"daily, weekly and monthly CPR and 20/50/200 {word} SMA",
+            llcrc=llcrc.TRIGGERED,
+            above_cprs=ALL_CPRS, above_smas=STACK),
+
+        Scanner(
+            id=f"{prefix}_bull_llcrc_full_armed",
+            timeframe=board, side=Side.LONG, group=G_LLCRC_STACK,
+            label=f"LL CRC armed on the {word} chart, with the close above "
+                  f"daily, weekly and monthly CPR and 20/50/200 {word} SMA",
+            llcrc=llcrc.ARMED,
+            above_cprs=ALL_CPRS, above_smas=STACK),
+    )
+)
+
+
 # --- the forex board --------------------------------------------------------- #
 #
 # Two scanners, not twenty. The request was specific: the only forex list wanted
@@ -1004,7 +1224,7 @@ FOREX_SCANNERS: tuple[Scanner, ...] = (
 )
 
 SCANNERS = (SCANNERS + DAILY_SCANNERS + WEEKLY_SCANNERS + DOW_SCANNERS
-            + SWING_SCANNERS + FOREX_SCANNERS)
+            + SWING_SCANNERS + LLCRC_SCANNERS + FOREX_SCANNERS)
 
 BY_ID = {s.id: s for s in SCANNERS}
 
@@ -1031,6 +1251,16 @@ def swing_strength_for(timeframe: str) -> int | None:
         raise ValueError(f"{timeframe} scanners ask for swing strengths "
                          f"{sorted(wanted)}; one walk serves one strength")
     return wanted.pop()
+
+
+def wants_llcrc(timeframe: str) -> bool:
+    """Does any scanner on this board need the LL reclaim engine run?
+
+    The runner gates the per-symbol engine walk on this - about 13 seconds on
+    the hourly board and 18 on the daily across 497 symbols, so a board with no
+    LL CRC scanner should not read the bars at all.
+    """
+    return any(s.llcrc for s in for_timeframe(timeframe))
 
 
 def sma_periods_for(timeframe: str) -> tuple[int, ...]:

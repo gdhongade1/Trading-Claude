@@ -33,14 +33,22 @@ const POLL_MS = 60_000;
 
 export default function App() {
   const [timeframe, setTimeframe] = useState<Timeframe>("hourly");
+  // Empty until the first board arrives, which carries both the options and
+  // the configured default. Asking the server rather than hardcoding the tiers
+  // keeps CPR's universe.yaml the single definition of what exists.
+  const [universe, setUniverse] = useState<string>("");
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [symbol, setSymbol] = useState<string | null>(null);
 
-  const load = useCallback(async (tf: Timeframe) => {
+  const load = useCallback(async (tf: Timeframe, uni: string) => {
     try {
-      setBoard(await fetchBoard(tf));
+      const next = await fetchBoard(tf, uni || undefined);
+      setBoard(next);
+      // Adopt the server's default on first load, so the buttons agree with
+      // the rows from the start rather than after a second fetch.
+      if (!uni && next.universe) setUniverse(next.universe);
       setError("");
     } catch (e) {
       setError(String(e));
@@ -48,16 +56,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void load(timeframe);
-    const id = setInterval(() => void load(timeframe), POLL_MS);
+    void load(timeframe, universe);
+    const id = setInterval(() => void load(timeframe, universe), POLL_MS);
     return () => clearInterval(id);
-  }, [timeframe, load]);
+  }, [timeframe, universe, load]);
 
   async function fireTick() {
     setBusy(true);
     try {
       await runNow(timeframe);
-      await load(timeframe);
+      await load(timeframe, universe);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -90,8 +98,16 @@ export default function App() {
         </button>
       </header>
 
+      {board && board.universes.length > 0 && (
+        <UniverseFilter board={board} chosen={universe}
+                        onPick={setUniverse} />
+      )}
+
       {error && <div className="banner error">{error}</div>}
       {board && <BarBanner board={board} />}
+      {board?.universe_notes.map((note) => (
+        <div key={note} className="banner warn">{note}</div>
+      ))}
 
       <main>
         <section>
@@ -121,6 +137,46 @@ export default function App() {
 
       {symbol && <HistoryPanel symbol={symbol} onClose={() => setSymbol(null)} />}
     </div>
+  );
+}
+
+const UNIVERSE_NAMES: Record<string, string> = {
+  fno: "F&O",
+  nifty50: "Nifty 50",
+  nifty100: "Nifty 100",
+  nifty200: "Nifty 200",
+  nifty500: "Nifty 500",
+};
+
+/**
+ * Which slice of the scanned names the rows are filtered to.
+ *
+ * Switching costs a database read, not a rescan: the board scans the union of
+ * these every tick and filters by membership when it is read. So the count
+ * beside each button is the honest denominator — a one-row Nifty 50 panel
+ * means one of fifty qualified, not that the scan nearly missed.
+ */
+function UniverseFilter(
+  { board, chosen, onPick }:
+  { board: Board; chosen: string; onPick: (u: string) => void },
+) {
+  const current = chosen || board.universe || "";
+  return (
+    <nav className="universes">
+      <span className="label">Universe</span>
+      {board.universes.map((u) => (
+        <button
+          key={u}
+          className={u === current ? "tab on" : "tab"}
+          onClick={() => onPick(u)}
+        >
+          {UNIVERSE_NAMES[u] ?? u}
+        </button>
+      ))}
+      <span className="note">
+        {board.universe_size} of {board.scanned_universe} scanned
+      </span>
+    </nav>
   );
 }
 
@@ -227,13 +283,17 @@ function describe(p: ScannerPanel): string {
     parts.push(`${cprName(p.squeeze_cpr)} CPR + SMAs within ${p.max_cluster_pct}%, price inside`);
   if (p.above_smas.length) parts.push(`above ${p.above_smas.join("/")} SMA`);
   if (p.below_smas.length) parts.push(`below ${p.below_smas.join("/")} SMA`);
-  // Last, and never omitted: these two are what separate the swing-breakout
-  // panel from the full-stack one, which shares every condition above.
+  // Last, and never omitted: these are what separate the swing-breakout and
+  // LL CRC panels from the full-stack one, which shares every condition above.
   if (p.swing_breakout) {
     parts.push("breaks the last swing high");
     if (p.min_body_frac > 0)
       parts.push(`marubozu body ≥ ${Math.round(p.min_body_frac * 100)}% of range`);
   }
+  if (p.llcrc === "triggered")
+    parts.push("lower low → closed through its high → retested → closed through again");
+  if (p.llcrc === "armed")
+    parts.push("lower low → closed through its high → retested, awaiting the close through");
   return parts.join(" · ");
 }
 

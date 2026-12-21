@@ -64,6 +64,32 @@ nav { display: flex; gap: 4px; }
 }
 .run:disabled { opacity: 0.5; cursor: default; }
 
+/* --- the universe filter --------------------------------------------------- */
+/* A second row under the timeframe tabs. The count on the right is the honest
+   denominator: a one-row Nifty 50 panel means one of fifty qualified. */
+
+.universes {
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.universes .label {
+  color: var(--dim);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-right: 6px;
+}
+.universes .note {
+  color: var(--dim);
+  font-size: 12px;
+  margin-left: 8px;
+}
+/* The tier names carry their own capitalisation ("F&O", "Nifty 50"), so the
+   tab rule's capitalize must not get a say. */
+.universes .tab { text-transform: none; }
+
 /* --- the bar banner ------------------------------------------------------- */
 /* The most important thing on the page: which candle produced these rows. */
 
@@ -78,6 +104,9 @@ nav { display: flex; gap: 4px; }
 }
 .banner.ok { border-left-color: var(--long); }
 .banner.stale { border-left-color: var(--warn); }
+/* A row no filter can show. Distinct from `.banner .warn`, which colours text
+   INSIDE a banner; this colours the banner itself. */
+.banner.warn { border-left-color: var(--warn); color: var(--warn); }
 .banner.error { border-left-color: var(--short); color: var(--short); }
 .banner.idle { border-left-color: var(--dim); color: var(--dim); }
 

@@ -38,6 +38,8 @@ export interface ScannerPanel {
   max_cluster_pct: number;
   swing_breakout: boolean;
   min_body_frac: number;
+  /** "" | "triggered" | "armed" — which end of the LL CRC sequence. */
+  llcrc: string;
   hits: Row[];
 }
 
@@ -63,6 +65,18 @@ export interface Board {
   showing: RunInfo | null;
   /** True when `checked` found nothing and `showing` is an earlier run. */
   stale: boolean;
+  /** Which universe the rows were filtered to. Null on the forex board, whose
+   *  universe is its own and to which the Nifty tiers do not apply. */
+  universe: string | null;
+  /** The filter buttons to offer, in order. Empty on the forex board. */
+  universes: string[];
+  /** How many names the selected universe holds, so a short list reads as
+   *  "few of these 50 qualified" rather than as "the scan found nothing". */
+  universe_size: number;
+  /** How many names the scan actually covered — the union of `universes`. */
+  scanned_universe: number;
+  /** Rows no filter can show, said out loud rather than silently dropped. */
+  universe_notes: string[];
   scanners: ScannerPanel[];
 }
 
@@ -75,8 +89,13 @@ async function get<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const fetchBoard = (tf: Timeframe) =>
-  get<Board>(`/api/scans/latest?timeframe=${tf}`);
+export const fetchBoard = (tf: Timeframe, universe?: string) =>
+  get<Board>(`/api/scans/latest?timeframe=${tf}` +
+             (universe ? `&universe=${encodeURIComponent(universe)}` : ""));
+
+export const fetchUniverses = () =>
+  get<{ universes: string[]; default: string; scanned: number }>(
+    "/api/universes");
 
 export const fetchHealth = () => get<Record<string, unknown>>("/api/health");
 

@@ -30,7 +30,7 @@ from datetime import date, datetime
 from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
 from cprscan.derive import DERIVABLE, resample  # noqa: E402  - needs bootstrap
 
-from . import forex, levels, live, registry
+from . import forex, levels, live, llcrc, registry
 from .registry import Hit, Mode
 from .session import (DAILY, HOURLY, MONTHLY, WEEKLY, covers, is_trading_day,
                       previous_trading_day, sessions_between)
@@ -201,7 +201,8 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                  modes: set, board, now: datetime,
                  periods: tuple[int, ...],
                  dow_sides: tuple[str, ...] = (),
-                 swing_strength: int | None = None) -> None:
+                 swing_strength: int | None = None,
+                 want_llcrc: bool = False) -> None:
     """Build one view per mode and test every scanner against its own mode.
 
     Two scanners differing only in mode (`h_bull_full` and `h_bull_full_atc`)
@@ -215,10 +216,13 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
     swings = levels.swing_highs_for(reader, symbol, board.interval,
                                     wanted=swing_strength is not None,
                                     strength=swing_strength or 3)
+    reclaims = llcrc.reclaims_for(reader, symbol, board.interval,
+                                  wanted=want_llcrc)
     views: dict[Mode, levels.SymbolView | None] = {
         mode: levels.build(symbol, reader, board.interval, now,
                            sma_periods=periods, forming=mode.forming, dow=dow,
-                           swing_highs=swings, market=board.market)
+                           swing_highs=swings, reclaims=reclaims,
+                           market=board.market)
         for mode in modes
     }
     built = [v for v in views.values() if v is not None]
@@ -355,9 +359,13 @@ def run(board, cache, symbols: list[str], now: datetime, *,
     # so the 1.5s is the pivot arithmetic and nothing else.
     swing_strength = registry.swing_strength_for(board.id)
 
+    # The LL reclaim engine, same bargain again. The forex board has no LL CRC
+    # scanner, so `params_for` is never asked for a preset it does not have.
+    want_llcrc = registry.wants_llcrc(board.id)
+
     for symbol in symbols:
         _scan_symbol(out, symbol, reader, scanners, modes, board, now,
-                     periods, dow_sides, swing_strength)
+                     periods, dow_sides, swing_strength, want_llcrc)
 
     _warn_about_the_universe(out, len(symbols), periods)
 

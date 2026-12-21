@@ -80,6 +80,7 @@ class Service:
         self.store = store or Store(self.settings.store_path)
         self._lock = threading.Lock()
         self._last: dict[str, TickResult] = {}
+        self._members: dict[str, set[str]] = {}
 
     # Resolved lazily so constructing a Service cannot fail on a missing cache,
     # which would take the whole API down rather than one endpoint.
@@ -91,9 +92,54 @@ class Service:
 
     @property
     def symbols(self) -> list[str]:
+        """Every symbol the board scans: the union of the offered universes.
+
+        Not `config.universe()` - that is the one the UI SELECTS by default,
+        which is a different question. Scanning the union is what lets the
+        filter switch instantly; see `config.scan_universe`.
+        """
         if self._symbols is None:
-            self._symbols = config.universe()
+            self._symbols = config.scan_universe()
         return self._symbols
+
+    def _drift_note(self, hits) -> list[str]:
+        """Rows that no filter can ever show, said out loud.
+
+        A hit outside the CHOSEN universe is the filter working as asked. A hit
+        outside EVERY offered universe is drift — a stored run from before
+        `universe.offer` changed, or an index list revised since the scan — and
+        it disappears from the board under all five buttons with no
+        explanation. Reporting it is the difference between "nothing qualified"
+        and "the answer is being hidden from you".
+        """
+        # Measured against the OFFERED universes, not against `self.symbols`.
+        # In production those are the same set; they are not the same question.
+        # "What did this scan cover?" can legitimately be narrowed — a test
+        # harness or a one-off run over a handful of names — while "what can
+        # the buttons ever show?" is fixed by the config, and it is the second
+        # one that decides whether a row is reachable.
+        reachable: set[str] = set()
+        for name in config.offered():
+            reachable |= self.members(name)
+        strays = {h.symbol for h in hits if h.symbol not in reachable}
+        if not strays:
+            return []
+        shown = ", ".join(sorted(strays)[:5])
+        more = "..." if len(strays) > 5 else ""
+        return [f"{len(strays)} symbol(s) in this run are in none of the "
+                f"offered universes, so no filter can show them ({shown}"
+                f"{more}). The run predates a change to universe.offer, or an "
+                f"index list has been revised since."]
+
+    def members(self, name: str) -> set[str]:
+        """The symbols in one offered universe, memoised per name."""
+        if name not in self._members:
+            if name not in config.offered():
+                raise KeyError(
+                    f"universe {name!r} is not offered; "
+                    f"have {list(config.offered())}")
+            self._members[name] = set(config.universe(name))
+        return self._members[name]
 
     def board_of(self, board_id: str):
         return boards.get(board_id, self.settings.forex.interval)
@@ -142,13 +188,23 @@ class Service:
 
     # --- reading ----------------------------------------------------------- #
 
-    def board(self, timeframe: str) -> dict:
+    def board(self, timeframe: str, universe: str | None = None) -> dict:
         """The latest run for a timeframe, grouped by scanner, for the UI.
 
         Reports the newest run AND the newest successful one. When a tick found
         no new data the UI must be able to show that fact *and* say which
         earlier run the board below belongs to — not silently present the older
         board under the newer time.
+
+        `universe` filters the rows to one offered list. The scan itself always
+        covers the union, so this is a membership test over hits already in the
+        database — no rescan, which is what makes the UI's filter instant.
+        Filtered HERE rather than in the browser so membership has exactly one
+        definition (CPR's `universe.yaml`) and the per-panel counts stay true.
+
+        The forex board has its own universe and ignores the filter: the Nifty
+        tiers say nothing about EURUSD, and silently returning an empty board
+        would read as "nothing qualified".
         """
         interval = interval_of(timeframe)
         newest = self.store.latest(interval)
@@ -156,6 +212,14 @@ class Service:
             self.store.latest(interval, only_ok=True)
 
         hits = self.store.hits(shown.id) if shown else []
+        is_forex = self.board_of(interval).is_forex
+        chosen = universe or self.settings.universe
+        notes: list[str] = []
+        if not is_forex:
+            notes = self._drift_note(hits)
+            keep = self.members(chosen)
+            hits = [h for h in hits if h.symbol in keep]
+
         grouped: dict[str, list] = {s.id: [] for s in
                                     registry.for_timeframe(interval)}
         for hit in hits:
@@ -166,6 +230,14 @@ class Service:
             "checked": newest.as_dict() if newest else None,
             "showing": shown.as_dict() if shown else None,
             "stale": bool(newest and shown and newest.id != shown.id),
+            # What the rows were filtered to, and what was available to filter
+            # — so a short list reads as "few names in Nifty 50 qualified"
+            # rather than as "the scan found almost nothing".
+            "universe": None if is_forex else chosen,
+            "universes": [] if is_forex else list(config.offered()),
+            "universe_size": 0 if is_forex else len(self.members(chosen)),
+            "scanned_universe": len(self.symbols) if not is_forex else 0,
+            "universe_notes": notes,
             "scanners": [
                 {**_scanner_dict(s),
                  "hits": [h.as_row for h in
@@ -220,7 +292,8 @@ def _scanner_dict(s: registry.Scanner) -> dict:
             # as plain "above every CPR and SMA" and be indistinguishable from
             # the full-stack panel, which is a different and much longer list.
             "swing_breakout": s.swing_breakout,
-            "min_body_frac": s.min_body_frac}
+            "min_body_frac": s.min_body_frac,
+            "llcrc": s.llcrc}
 
 
 def _freshness(cache, symbols: list[str], interval: str, probe: int = 12

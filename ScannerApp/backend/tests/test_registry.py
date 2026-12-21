@@ -8,6 +8,8 @@ from unittest import mock
 import pytest
 from conftest import FRIDAY, FakeBar, at, bar
 
+from app import llcrc as llcrc_mod
+from app import registry
 from app.levels import SymbolView
 from app.registry import (
     SCANNERS,
@@ -401,6 +403,8 @@ def test_every_hourly_scanner_in_the_requested_list_is_present():
         "h_squeeze",                                # daily board - see below
         "h_bull_dowbreak", "h_bear_dowbreak",       # Dow reversal, daily pivots
         "h_bull_swingbreak",                        # long only - see below
+        "h_bull_llcrc", "h_bull_llcrc_armed",       # LL CRC, both states
+        "h_bull_llcrc_full", "h_bull_llcrc_full_armed",   # ... + the stack
     }
     assert {s.id for s in for_timeframe(HOURLY)} == expected
 
@@ -410,11 +414,14 @@ def test_the_sides_balance_except_where_they_are_meant_not_to():
     longs = sum(1 for s in hourly if s.side is Side.LONG)
     shorts = sum(1 for s in hourly if s.side is Side.SHORT)
     neutral = sum(1 for s in hourly if s.side is Side.NEUTRAL)
-    assert longs == shorts + 1, (
-        "every directional scanner is mirrored EXCEPT the swing-high "
-        "breakout, which was asked for long-only. A bearish mirror would be "
-        "a list nobody requested and nothing measured")
-    assert BY_ID["h_bull_swingbreak"].side is Side.LONG
+    unmirrored = [s for s in hourly if s.swing_breakout or s.llcrc]
+    assert longs == shorts + len(unmirrored), (
+        "every directional scanner is mirrored EXCEPT the swing-high breakout "
+        "and the four LL CRC lists, all asked for long-only. LL CRC has a "
+        "higher-high mirror in LLReclaim's engine, but nobody asked for it and "
+        "the measured result is for the long side")
+    assert len(unmirrored) == 5
+    assert all(s.side is Side.LONG for s in unmirrored)
     assert neutral == 2, "narrow weekly and squeeze - once each"
 
 
@@ -514,6 +521,8 @@ def test_every_daily_scanner_in_the_requested_list_is_present():
         "d_squeeze",
         "d_bull_dowbreak", "d_bear_dowbreak",
         "d_bull_swingbreak",
+        "d_bull_llcrc", "d_bull_llcrc_armed",
+        "d_bull_llcrc_full", "d_bull_llcrc_full_armed",
     }
     assert {s.id for s in for_timeframe(DAILY)} == expected
 
@@ -560,8 +569,10 @@ def test_the_daily_sides_balance():
     daily = for_timeframe(DAILY)
     longs = sum(1 for s in daily if s.side is Side.LONG)
     shorts = sum(1 for s in daily if s.side is Side.SHORT)
-    # The one unmirrored scanner is the swing-high breakout, long only.
-    assert shorts == 5 and longs == 6
+    # Unmirrored, all long only: the swing-high breakout and four LL CRC.
+    assert shorts == 5
+    assert longs == 5 + len([s for s in daily if s.swing_breakout or s.llcrc])
+    assert longs == 10
     assert sum(1 for s in daily if s.side is Side.NEUTRAL) == 2
 
 
@@ -943,3 +954,148 @@ def test_two_strengths_on_one_board_is_an_error_not_a_silent_choice():
     with mock.patch("app.registry.SCANNERS", clash):
         with pytest.raises(ValueError, match="swing strengths"):
             swing_strength_for("x")
+
+
+# --- LL CRC ----------------------------------------------------------------- #
+#
+# The pattern is LLReclaim's and is tested in test_llcrc.py. What matters here
+# is how a scanner reads the result: which state it asks for, that the row
+# names the reclaim level rather than a CPR, and that the stack variants really
+# do apply the stack.
+
+class _Reclaim:
+    """Only what `registry` reads off a Reclaim."""
+
+    def __init__(self, trigger=95.0, invalidation=90.0, *, armed=False,
+                 triggered_here=False):
+        self.trigger_level = trigger
+        self.invalidation_level = invalidation
+        self.is_armed = armed
+        self.triggered_here = triggered_here
+
+
+def _llcrc_view(reclaim, **kw):
+    return replace(_view(**kw), reclaim=reclaim)
+
+
+def test_a_completed_llcrc_fires_and_names_the_reclaim_level():
+    hit = evaluate(BY_ID["d_bull_llcrc"],
+                   _llcrc_view(_Reclaim(triggered_here=True)))
+    assert hit is not None
+    assert hit.barrier_name == "LL reclaim trigger"
+    assert hit.barrier == 95.0
+    assert hit.metric_name == "clear by"
+    assert hit.distance_pct == pytest.approx(5.0)   # 100 is 5% above 95
+
+
+def test_a_setup_sitting_in_triggered_is_not_relisted_every_bar():
+    """`triggered_here` is the test, not the state. Listing on the state would
+    put a name on the board for every bar it stayed there - the same inflation
+    the Dow and swing-break scanners each guard against."""
+    assert evaluate(BY_ID["d_bull_llcrc"],
+                    _llcrc_view(_Reclaim(triggered_here=False))) is None
+
+
+def test_an_armed_llcrc_reports_the_room_left_to_the_trigger():
+    # Armed means the close is still UNDER the level, so put it there.
+    hit = evaluate(BY_ID["d_bull_llcrc_armed"],
+                   _llcrc_view(_Reclaim(trigger=105.0, armed=True)))
+    assert hit is not None
+    assert hit.metric_name == "room to"
+    assert hit.barrier == 105.0
+    assert hit.distance_pct == pytest.approx(5.0)
+
+
+def test_armed_refuses_a_setup_that_has_not_retested_yet():
+    """PIVOT_MARKED and BREACHED are real and `llr.py scan` lists them, but
+    they are a different list from "the retest is in and only the close is
+    missing"."""
+    assert evaluate(BY_ID["d_bull_llcrc_armed"],
+                    _llcrc_view(_Reclaim(trigger=105.0, armed=False))) is None
+
+
+def test_armed_refuses_once_price_is_already_through_the_level():
+    """Then it is not armed, it has triggered - and that is the other panel."""
+    assert evaluate(BY_ID["d_bull_llcrc_armed"],
+                    _llcrc_view(_Reclaim(trigger=95.0, armed=True))) is None
+
+
+def test_a_completed_llcrc_refuses_while_price_is_under_the_level():
+    assert evaluate(BY_ID["d_bull_llcrc"],
+                    _llcrc_view(_Reclaim(trigger=105.0,
+                                         triggered_here=True))) is None
+
+
+def test_no_live_setup_refuses():
+    assert evaluate(BY_ID["d_bull_llcrc"], _llcrc_view(None)) is None
+    assert evaluate(BY_ID["d_bull_llcrc_armed"], _llcrc_view(None)) is None
+
+
+def test_the_reclaim_level_wins_the_row_even_when_an_sma_is_higher():
+    """The deliberate override of `max(exceeded)`.
+
+    On the stack variant the 200 SMA is usually the highest level cleared, so
+    the generic barrier logic would report the average and bury the reclaim
+    level - the one number these panels exist to show.
+    """
+    hit = evaluate(BY_ID["d_bull_llcrc_full"],
+                   _llcrc_view(_Reclaim(trigger=82.0, triggered_here=True),
+                               smas={20: 90.0, 50: 85.0, 200: 99.0}))
+    assert hit is not None
+    assert hit.barrier_name == "LL reclaim trigger"
+    assert hit.barrier == 82.0
+
+
+@pytest.mark.parametrize("kw", [
+    {"smas": {20: 90.0, 50: 85.0, 200: 120.0}},
+    {"cprs": {DAILY: LOW_CPR, WEEKLY: LOW_CPR, MONTHLY: HIGH_CPR}},
+])
+def test_the_stack_variant_still_applies_the_stack(kw):
+    assert evaluate(BY_ID["d_bull_llcrc_full"],
+                    _llcrc_view(_Reclaim(triggered_here=True), **kw)) is None
+
+
+@pytest.mark.parametrize("kw", [
+    {"smas": {20: 90.0, 50: 85.0, 200: 120.0}},
+    {"cprs": {DAILY: LOW_CPR, WEEKLY: LOW_CPR, MONTHLY: HIGH_CPR}},
+])
+def test_the_plain_variant_ignores_the_stack(kw):
+    """`d_bull_llcrc` asks about the pattern and nothing else, so an unmet CPR
+    or average must not suppress it - that is what the `_full` pair is for."""
+    assert evaluate(BY_ID["d_bull_llcrc"],
+                    _llcrc_view(_Reclaim(triggered_here=True),
+                                **kw)) is not None
+
+
+def test_a_scanner_that_does_not_ask_ignores_the_reclaim_entirely():
+    hit = evaluate(BY_ID["h_bull_full"], _llcrc_view(None))
+    assert hit is not None and hit.barrier_name == "SMA20"
+
+
+def test_four_llcrc_scanners_on_each_board_all_long_and_closed():
+    for timeframe in (HOURLY, DAILY, WEEKLY):
+        found = [s for s in for_timeframe(timeframe) if s.llcrc]
+        assert len(found) == 4, timeframe
+        assert {s.llcrc for s in found} == {"triggered", "armed"}
+        for s in found:
+            assert s.side is Side.LONG
+            assert s.mode is Mode.CLOSED
+        # Two plain, two with the stack.
+        assert len([s for s in found if s.above_cprs]) == 2
+
+
+def test_the_forex_board_has_no_llcrc_scanner():
+    """`llcrc.params_for` has no preset for the forex interval, so a scanner
+    there would raise rather than list - and no measurement covers it."""
+    assert [s for s in for_timeframe("forex") if s.llcrc] == []
+    assert registry.wants_llcrc("forex") is False
+    for timeframe in (HOURLY, DAILY, WEEKLY):
+        assert registry.wants_llcrc(timeframe) is True
+
+
+def test_every_llcrc_state_is_one_the_adapter_knows():
+    """A typo in the registry would otherwise fall through `_llcrc_ok`'s final
+    branch and silently behave as "armed"."""
+    for s in SCANNERS:
+        if s.llcrc:
+            assert s.llcrc in llcrc_mod.STATES, s.id

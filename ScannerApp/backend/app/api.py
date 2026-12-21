@@ -14,7 +14,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 
-from . import service
+from . import config, service
 from .service import Service
 from .session import IST
 
@@ -50,9 +50,27 @@ def scanners() -> dict:
     return {"scanners": service.scanners()}
 
 
+@router.get("/universes")
+def universes() -> dict:
+    """The filter options and which one the UI should select on load."""
+    return {"universes": list(config.offered()),
+            "default": config.settings().universe,
+            "scanned": len(current().symbols)}
+
+
 @router.get("/scans/latest")
-def latest(timeframe: str = Query("hourly")) -> dict:
-    return current().board(_interval(timeframe))
+def latest(timeframe: str = Query("hourly"),
+           universe: str | None = Query(None)) -> dict:
+    """One board. `universe` filters the rows; it never triggers a rescan.
+
+    An unknown name is a 400 naming what does exist, rather than an empty
+    board — an empty board is indistinguishable from a quiet market, and this
+    is the one case where the app knows the difference.
+    """
+    try:
+        return current().board(_interval(timeframe), universe)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc).strip('"')) from exc
 
 
 @router.get("/scans/runs")

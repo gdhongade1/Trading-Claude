@@ -13,8 +13,21 @@ paths:
   dowbreak: ../../DowBreakout
 
 universe:
-  # Named list in CPR's config/universe.yaml. F&O is the right default: these
-  # scanners need hourly bars, and hourly history outside F&O is thin.
+  # Named lists in CPR's config/universe.yaml.
+  #
+  # `offer` is what the UI's filter buttons show. The scan itself runs over the
+  # UNION of these — 497 names — and the board filters by membership when it is
+  # read, so switching the filter costs a database read rather than a 24-second
+  # rescan. That works because the union is small: every Nifty tier is a strict
+  # subset of nifty500, and F&O adds exactly one name outside it (UJJIVANSFB).
+  #
+  # Adding a name here widens what is scanned every tick. Measured on the
+  # settled cache: the hourly board is 10.8s over F&O alone and 23.6s over the
+  # union, against five minutes between ticks.
+  offer: [fno, nifty50, nifty100, nifty200, nifty500]
+  # Which of `offer` the UI selects on load. F&O first because these scanners
+  # need hourly bars and hourly history outside F&O is thinner — 19 of the 497
+  # have no 60m file at all.
   default: fno
 
 session:

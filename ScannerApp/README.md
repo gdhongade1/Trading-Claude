@@ -373,9 +373,14 @@ visible instead of silent.
 
 ## What is built
 
-**40 scanners** across four boards: ten hourly, ten daily, eleven weekly, four
+**52 scanners** across four boards: ten hourly, ten daily, eleven weekly, four
 Dow reversals split across the hourly and daily boards, three swing-high
-breakouts (one per NSE board), and two on forex.
+breakouts and twelve LL CRC lists (one and four per NSE board respectively),
+and two on forex.
+
+The three NSE boards scan the **union of the offered universes — 497 symbols**
+— and the UI filters rows to Nifty 50 / 100 / 200 / 500 or F&O without
+rescanning. See "Filtering by universe" below.
 
 **The hourly board: ten scanners**, plus the two Dow entries below.
 
@@ -622,8 +627,8 @@ measurement behind it at all.
 ### The swing-high breakout: the same candle does all three things
 
 Three more — `h_bull_swingbreak`, `d_bull_swingbreak`, `w_bull_swingbreak` —
-bringing the total to **38**, before the two forex ones below. One shape, one
-per NSE board:
+bringing the total to **38**, before the LL CRC and forex ones below. One
+shape, one per NSE board:
 
 > price closes above all three CPRs and all three SMAs, has made a swing high,
 > and takes that swing high out with a **marubozu**.
@@ -705,6 +710,147 @@ ranking the other way recovered only to −0.158R.
 
 So the list is a shape worth pulling up a chart for. Traded as a signal it lost
 money on every timeframe, stop, target and filter tried.
+
+### LL CRC: the lower-low reclaim, and the one positive measurement here
+
+Twelve more — `{h,d,w}_bull_llcrc`, `_llcrc_armed`, `_llcrc_full`,
+`_llcrc_full_armed` — bringing the total to **50**. Lower Low, **C**lose back
+through that candle's high, **R**etest down inside it, **C**lose through again.
+
+**The pattern is not implemented here.** `LLReclaim/llreclaim/engine/` is a
+pure state machine whose sequence *is* the requested one, state for state, and
+`backend/app/llcrc.py` is an adapter that feeds it this app's bars and records
+what it knew at each bar's close. Reimplementing it would have created a second
+definition of the strategy, and the two would disagree on the one bar every
+scan is about.
+
+`dowbreak.armed_levels` was not reusable for the same reason the swing-high
+scanner could not reuse it: this level comes from the board's own bars, not
+from daily structure.
+
+#### Verified against the CLI, which is the strongest check available
+
+`llr.py scan --interval 1d` has been read against charts for months. Run side
+by side on 2026-12-17, over the same 495 names:
+
+| | CLI | this adapter |
+|---|---|---|
+| live setups | 10 | 10 |
+| triggered on the last bar | 0 | 0 |
+| within 3% of the trigger | 6 | 6 |
+
+Every one of the six matched number for number — BATAINDIA 609.05/593.10,
+MUTHOOTFIN 2500.10/2450.60, ARE&M 727.95/713.30, REDINGTON 315.95/302.30,
+NTPCGREEN 81.41/79.65, PFOCUS 247.50/222.20 — including both `SWEPT` tags.
+A disagreement here would have meant the adapter was feeding the engine
+something different from what the CLI feeds it.
+
+#### Two settings that would have emptied three boards silently
+
+**`allow_overnight_carry` must be True.** Its default is False, which is right
+for the intraday strategy it was written for: a pivot from a session no longer
+being traded is rejected, and nothing survives the closing bell. On the daily
+and weekly boards every bar **is** its own session, so the default would reject
+every pivot and three boards would return empty lists forever — never raising,
+and looking exactly like a quiet market. `test_llcrc.py` asserts the setting on
+all three boards *and* that a daily setup can actually form.
+
+**`triggered_here`, not `state is TRIGGERED`.** The state persists; the
+`Signal` is stamped once. Listing on the state would relist a name every bar it
+stayed there, which is the inflation the Dow and swing-break scanners each
+guard against separately.
+
+And `signal_bar`, not `trigger_bar`: a pivot low is only knowable
+`pivot_strength` bars after it forms, so when the pattern completes inside that
+window the engine replays it, and `Signal` carries both the bar that completed
+the pattern and the bar after whose close the engine *knew*. A scanner is in
+exactly the runner's position, so it keys on the latter.
+
+#### Armed is a separate list, not a looser one
+
+A completed CRC has already had its trigger close, so the move is underway by
+the time the board shows it. The armed list — retest in, final close missing —
+is the one still ahead of you. Different propositions, different metric
+columns: **clear by** for the completed, **room to** for the armed.
+
+Both name the **reclaim level** in the row rather than the binding barrier.
+That is a deliberate override of `evaluate`'s `max(exceeded)`, because on the
+stack-filtered variants the 200 SMA is usually the highest level cleared and
+the generic logic would report the average, burying the one number these panels
+exist to show.
+
+#### The stack-filtered pair is rare, and that is structural
+
+Measured over the full daily history of all 497 symbols:
+
+| | occurrences | above the whole stack |
+|---|---|---|
+| triggered | 2,652 | **94 (3.5%)** |
+| armed | 10,892 | **4 (0.04%)** |
+
+Not a bug — the two conditions pull opposite ways. The engine needs
+`SwingStructureTrend` to confirm a **downtrend** (three consecutive lower highs
+and lower lows) before it will arm a long, and a name in that condition is
+nearly always below its own moving averages. Requiring it to be above all three
+CPRs and all three SMAs asks for the reversal and the trend to hold at once.
+On 2026-12-17 all three armed daily names were below *every* SMA, including the
+20 — ARE&M at 714.80 against 726/727/813, MUTHOOTFIN at 2464 against
+2538/2590/3009.
+
+`_full` still fires about seven times a year across the universe. `_full_armed`
+fired **four times in fourteen years** and is empty for practical purposes: an
+armed setup sits below its trigger by definition, so the whole stack would have
+to sit under the retest low. Both are kept because both were asked for, and the
+numbers are recorded so an empty panel reads as a rare shape rather than a
+broken scan.
+
+#### What it is worth — and this one is not like the others
+
+`LLReclaim/README.md`: the **daily long** with `swing_structure`, on Nifty 500,
+returns **+0.228 R/trade over 777 portfolio trades, t = +4.11, PF 1.35**, net of
+delivery costs, beating a random-entry control in all four sub-periods. It is
+the only setup in this toolchain with a positive measurement behind it, which is
+why `llcrc.py` pins that same trend filter rather than choosing its own.
+
+That result is **daily and long**. The hourly and weekly boards run the same
+engine on different bars and carry no such measurement — LLReclaim's own summary
+records the 15m variants as not working. Those two are watchlists.
+
+## Filtering by universe
+
+Five buttons under the timeframe tabs: **F&O, Nifty 50, Nifty 100, Nifty 200,
+Nifty 500**, from `universe.offer` in `backend/config/settings.yaml`. F&O is
+selected on load.
+
+**The board scans the union once and filters rows when they are read.** That
+works because the union is barely larger than its largest member: every Nifty
+tier is a strict subset of Nifty 500, and F&O contributes exactly one name
+outside it (`UJJIVANSFB`), so the scan covers **497 symbols** and one run
+answers every filter. Switching a button costs a database read. Re-scanning per
+universe would have cost 24 seconds a click.
+
+Filtered **server-side**, so membership has one definition — CPR's
+`universe.yaml` — and the per-panel counts stay true.
+
+**Measured cost of widening the scan** (settled cache, no live fetch):
+
+| board | F&O (218) | union (497) | with the LL CRC engine |
+|---|---|---|---|
+| hourly | 10.8s | 23.6s | **28.8s** |
+| daily | 6.6s | 13.9s | **16.2s** |
+| weekly | — | — | **7.5s** |
+
+Ticks are five minutes apart at the closest. Cache coverage over the 497 is
+478 on `60m` and 496 on `1d`; the runner already counts and reports the
+symbols it could not read, so the shortfall is visible rather than silent.
+
+### A row no filter can show is said out loud
+
+A hit outside the *chosen* universe is the filter working. A hit outside **every
+offered** universe cannot appear under any button — a stored run from before
+`universe.offer` changed, or an index list revised since — and it would vanish
+with no explanation. `service._drift_note` names those symbols in a banner,
+because an empty board is otherwise indistinguishable from a quiet market.
 
 ## The forex board: a second market
 

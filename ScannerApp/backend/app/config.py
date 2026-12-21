@@ -84,6 +84,9 @@ class Settings:
     llreclaim: Path
     dowbreak: Path
     universe: str = "fno"
+    # Which universes the UI offers as filters. The scan runs over their union;
+    # see `scan_universe` and the note in settings.yaml.
+    universe_offer: tuple[str, ...] = ("fno",)
     sma_periods: tuple[int, ...] = (20, 50, 200)
     cluster_pct: float = 3.0
     max_width_pct: float = 0.15
@@ -121,6 +124,9 @@ def load(path: Path | None = None) -> Settings:
         llreclaim=resolve(paths.get("llreclaim", "../../LLReclaim")).resolve(),
         dowbreak=resolve(paths.get("dowbreak", "../../DowBreakout")).resolve(),
         universe=(raw.get("universe") or {}).get("default", "fno"),
+        universe_offer=tuple(
+            (raw.get("universe") or {}).get("offer", None)
+            or [(raw.get("universe") or {}).get("default", "fno")]),
         sma_periods=tuple(scan.get("sma_periods") or (20, 50, 200)),
         cluster_pct=float(scan.get("cluster_pct", 3.0)),
         max_width_pct=float(scan.get("max_width_pct", 0.15)),
@@ -199,3 +205,27 @@ def bar_cache():
 
 def universe(name: str | None = None) -> list[str]:
     return cpr_config().symbols(name or settings().universe)
+
+
+def offered() -> tuple[str, ...]:
+    """The universes the UI may filter by, in the order it shows them."""
+    return settings().universe_offer
+
+
+def scan_universe() -> list[str]:
+    """Every symbol any offered universe contains, sorted and de-duplicated.
+
+    The board scans this ONCE and filters by membership when it is read, so a
+    filter button costs a database read instead of a rescan. The union is only
+    worth scanning because it is barely larger than its largest member: every
+    Nifty tier is contained in nifty500, and F&O contributes exactly one name
+    outside it.
+
+    Keep it in sync with `offered()` by construction rather than by hand - a
+    universe offered as a filter but missing from the scan would show an empty
+    list and look like a quiet market.
+    """
+    names: set[str] = set()
+    for name in offered():
+        names.update(cpr_config().symbols(name))
+    return sorted(names)

@@ -75,6 +75,9 @@ class SymbolView:
     # when the chosen bar closed. None while the pivots are warming up, which
     # the scanners read as a refusal.
     swing_high: float | None = None
+    # What LLReclaim's engine knew about the lower-low reclaim at this bar's
+    # close. None when no setup is live - see llcrc.py.
+    reclaim: object | None = None
 
     @property
     def close(self) -> float:
@@ -208,6 +211,7 @@ def build(symbol: str, cache, timeframe: str, now, *,
           forming: bool = False,
           dow: dict[str, dict[date, Armed]] | None = None,
           swing_highs: dict | None = None,
+          reclaims: dict | None = None,
           market: Market = NSE) -> SymbolView | None:
     """Everything one scanner needs, or None when the symbol cannot be tested.
 
@@ -235,7 +239,8 @@ def build(symbol: str, cache, timeframe: str, now, *,
                       cprs=cprs_in_force(cache, symbol, bar.session),
                       smas=smas, dow=armed,
                       prev_close=upto[-2].close if len(upto) > 1 else None,
-                      # Keyed by the bar's own timestamp, so a forming bar gets
-                      # the pivots confirmed before IT and a completed bar gets
-                      # the pivots confirmed before IT - never each other's.
-                      swing_high=(swing_highs or {}).get(bar.ts))
+                      # Both keyed by the bar's own timestamp, so a forming bar
+                      # gets what was knowable before IT and a completed bar
+                      # gets what was knowable before IT - never each other's.
+                      swing_high=(swing_highs or {}).get(bar.ts),
+                      reclaim=(reclaims or {}).get(bar.ts))
