@@ -293,7 +293,11 @@ def _scanner_dict(s: registry.Scanner) -> dict:
             # the full-stack panel, which is a different and much longer list.
             "swing_breakout": s.swing_breakout,
             "min_body_frac": s.min_body_frac,
-            "llcrc": s.llcrc}
+            "llcrc": s.llcrc,
+            # Negative means the panel lists a standing state; 0 or more means
+            # it lists a crossing and the reader needs telling, or a name they
+            # know is above the stack will look like a missing row.
+            "fresh_sessions": s.fresh_sessions}
 
 
 def _freshness(cache, symbols: list[str], interval: str, probe: int = 12

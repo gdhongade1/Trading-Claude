@@ -78,6 +78,18 @@ def test_a_scanner_carries_its_conditions_so_the_ui_can_show_them(client):
     assert full["timeframe"] == "hourly", "the UI speaks in names, not intervals"
 
 
+def test_a_panel_says_whether_it_lists_a_crossing_or_a_state(client):
+    """`describe()` prints "crossed in this session" from this field. Without it
+    the gate is invisible in the UI and a name the reader knows is above its
+    stack reads as a missing row rather than as old news."""
+    by_id = {s["id"]: s for s in client.get("/api/scanners").json()["scanners"]}
+    assert by_id["h_bull_full"]["fresh_sessions"] == 0
+    # A coil is a state, and a setup that dates its own break says so through
+    # its own fields instead. Both must come back negative, not absent.
+    assert by_id["h_squeeze"]["fresh_sessions"] < 0
+    assert by_id["h_bull_llcrc"]["fresh_sessions"] < 0
+
+
 # --- the board ---------------------------------------------------------------- #
 
 def test_an_empty_store_gives_an_empty_board_not_an_error(client):

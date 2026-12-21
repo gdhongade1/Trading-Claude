@@ -27,6 +27,20 @@ from app.session import DAILY, HOURLY, MONTHLY, WEEKLY, BarChoice
 from cprscan.indicator import cpr_from
 
 
+# Every scanner in this file is read with its freshness gate OFF.
+#
+# These tests are about which conditions bind and which level ends up named the
+# barrier. Freshness is a different question - *when* the crossing happened -
+# and it needs a previous session to answer, which a view built by hand here
+# does not have; the gate reads that absence as a refusal, correctly. Dating is
+# the subject of test_freshness.py, whose
+# `test_every_scanner_is_either_dated_or_deliberately_not` asserts over the real
+# SCANNERS that the gate is switched on where it belongs - this shadow rebinds
+# only the name used by this module, not the registry. Shadowing the lookup
+# rather than editing seventy call sites keeps that split in one place.
+BY_ID = {sid: replace(s, fresh_sessions=-1) for sid, s in BY_ID.items()}
+
+
 def _cpr(high: float, low: float, close: float):
     return cpr_from(bar(FRIDAY, 9, 15, close=close, high=high, low=low))
 

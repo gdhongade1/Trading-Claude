@@ -13,7 +13,8 @@ ScannerApp/
     app/
       session.py    which bar a scanner is handed (arithmetic from llreclaim.bars)
       live.py       intraday fetch, quarantined from the shared cache
-      levels.py     one symbol's CPRs and SMAs at one instant
+      levels.py     one symbol's CPRs and SMAs at one instant, and at the
+                    previous session's close
       registry.py   the scanners, declared as data
       runner.py     one tick: fetch, read bars once, run every scanner
       store.py      SQLite: scan_run + scan_hit
@@ -22,7 +23,7 @@ ScannerApp/
       settle.py     post-close refresh of the shared cache
       schedule.py   APScheduler, IST, market days only
       main.py       FastAPI assembly
-    tests/          249 fast + 11 parity
+    tests/          365 fast + 11 parity
   frontend/         Vite + React + TypeScript
 ```
 
@@ -258,7 +259,7 @@ tick from fetching the same symbols twice.
 ```
 GET  /api/scanners                        the registry
 GET  /api/scans/latest?timeframe=hourly   latest board, grouped by scanner
-GET  /api/scans/history?symbol=NMDC       every appearance of one name
+GET  /api/scans/history?symbol=NMDC       every appearance of one name (unused by the UI)
 GET  /api/scans/runs?timeframe=hourly     recent ticks
 GET  /api/health                          cache freshness, last run per timeframe
 POST /api/scans/run?timeframe=hourly      fire now (&fetch_live=false to skip the fetch)
@@ -269,11 +270,29 @@ POST /api/scans/run?timeframe=hourly      fire now (&fetch_live=false to skip th
 differ. The UI says "the newest tick found no data; these rows are from 10:10"
 rather than presenting an older board under the current time.
 
+`/api/scans/history` is kept and tested but no longer called from the front end.
+It used to drive a per-symbol drawer that opened when a row was clicked; the
+drawer was not worth the click, because by the time you want a symbol's history
+you are looking at a chart. Rows are no longer clickable.
+
+### The board is tabs, not columns
+
+Four timeframe tabs, then **Bullish / Bearish / Coiled** under them, each
+carrying its total row count so the unchosen tabs still say whether there is
+anything behind them. Side by side the two directions competed for the same
+screen and neither fitted — twelve panels of up to fifty rows. In practice you
+are looking for longs or for shorts, not both at once, so the choice belongs in
+the navigation.
+
+The Coiled tab holds the direction-free panels and is **hidden on a board that
+has none**, so the forex board — two scanners, neither of them a coil — does not
+grow an empty tab.
+
 ## Verification
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 249, no network, frozen clock
+python3 -m pytest -q                 # 365, no network, frozen clock
 python3 -m pytest -m parity -q       # 11, against the real cache (~37s)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -815,6 +834,100 @@ why `llcrc.py` pins that same trend filter rather than choosing its own.
 That result is **daily and long**. The hourly and weekly boards run the same
 engine on different bars and carry no such measurement — LLReclaim's own summary
 records the 15m variants as not working. Those two are watchlists.
+
+## Dating the breakout, not just finding it
+
+`h_bull_full` asked "is price above the stack", which is a **state**. What the
+board is for is the **event**. A name that cleared every CPR and every average
+on Monday was still at the top of Wednesday's list, and the list grew all week.
+
+Every directional CPR/SMA scanner now also requires that **the breakout began in
+the session being scanned**: the conditions hold now and did *not* hold at the
+previous session's close. `Scanner.fresh_sessions` carries it — negative
+disables the check, `0` means "began in this session". Zero is a real setting,
+which is why it cannot double as the off switch; the convention is
+`SwingParams.fresh_sessions`' and is kept deliberately identical.
+
+### Two rules taken from `CPR/cprscan/swing.py` rather than rediscovered
+
+**Dated on session closes, not on bars.** `_cross_index`'s docstring records
+what the obvious implementation does: on 2026-12-02 HDFCBANK had been above its
+barrier since early November, dipped below the weekly TC for three hourly bars
+from 09:15 and recovered at 12:15 — a bar-counting rule called that "crossed 3
+bars ago" and sorted a month-old breakout to the top of a list whose whole
+purpose is finding new ones. Any name oscillating around its levels re-arms that
+clock every time it wobbles, so **the names that look freshest are the ones that
+have sat there longest**. A session close is the smallest unit an intraday
+wobble cannot re-arm. `test_freshness.py` carries that bug as a named test.
+
+**Each bar judged against its own levels.** `_beyond_at`: the weekly CPR steps
+weekly and the averages move every bar, so reusing today's levels misdates every
+crossing. This is why `SymbolView.prior_session` is a whole **view** and not a
+number — `prev_close` is the other thing, a previous close against *today's*
+level, which is right for a fixed pivot like a swing high and wrong for an
+average. HDFCBANK's daily TC was 877.51 on 16 Dec and 874.34 on the 17th; the
+comparison that dates the crossing has to use the first.
+
+### Which scanners are dated, and which are deliberately not
+
+| | dated | why |
+|---|---|---|
+| full stack, band rungs, short-of-monthly (28 scanners) | **yes** | a crossing is exactly what they report |
+| narrow CPR, squeeze (5) | no | a squeeze is a *state*; `swing.py:604` reaches the same conclusion |
+| Dow reversals (4) | no | `_dow_hit` already requires the previous bar to have been on the other side |
+| swing-high breakout (3) | no | `_swing_break_ok` dates its own break, per bar |
+| LL CRC (12) | no | the engine's state machine dates its own trigger |
+
+The three undated groups are *stricter* than a session gate, not looser. Adding
+one on top would mean two rules had to be read together to know what a panel
+contains. The partition is asserted over the whole registry rather than per id,
+so a scanner added later lands on one side of it by construction.
+
+### What it does to the lists
+
+Real cache, 497 symbols, 17–18 Dec, before → after:
+
+| panel | before | after |
+|---|---|---|
+| `h_bull_full` | 93 | **41** |
+| `h_bear_full` | 111 | **59** |
+| `d_bull_full` | 76 | **55** |
+| `d_bear_full` | 86 | **20** |
+| `w_bull_full` | 48 | **23** |
+| `w_bear_above200` | 73 | **12** |
+| `d_squeeze`, `d_narrow_monthly_cpr`, `d_bull_swingbreak`, `d_*_dowbreak`, `d_bull_llcrc_armed` | — | **unchanged** |
+
+Roughly halved, and the undated panels byte-identical — which is the partition
+holding in production rather than only in a test.
+
+**The names are dated, not lost.** Over twelve daily sessions, every one of the
+76 names standing above the stack on 17 Dec was reported fresh on some session
+in the window — nothing is permanently invisible, it is reported on the day it
+happens. The per-session fresh count ran 19–76 and the twelve-session union
+reached 217, which is the honest shape: names cross, and some fall back.
+
+**Spot-checked by hand.** HDFCBANK, one of the twenty-one names dropped from
+`d_bull_full`, closed 879.00 on 16 Dec against its own daily TC of 877.51,
+weekly 866.09, monthly 843.35 and averages at 857.00 / 780.85 / 773.91 — above
+all of it, a session early. Dropping it is correct, not an off-by-one.
+
+### Cost
+
+One extra view per symbol per mode, shared by every scanner on the board, built
+only when some scanner asks for it. **+0.6s hourly (29.3 → 29.9s), +0.3s daily,
+negligible weekly.** Affordable only because the reads go through `TickReader`:
+the same past-session view costs 18.8s raw against 0.29s memoised. Building
+full-history per-bar averages instead would have cost ~24s a board and is not
+needed, because the window is one session and so exactly one past evaluation is
+required.
+
+### `run(fresh_sessions=...)`
+
+An override of every scanner's setting at once, the same shape as `sma_periods`.
+`None` means "each scanner decides". The parity suite passes `-1` so both it and
+the CPR CLI run undated — that suite exists to check two codebases read the same
+bars, averages and CPRs, and a dating rule on one side only would convert a
+level disagreement into an arithmetic one.
 
 ## Filtering by universe
 

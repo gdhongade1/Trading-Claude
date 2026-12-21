@@ -199,6 +199,12 @@ def _series(end: datetime, count: int, close: float) -> list:
     bars and 200 five-minute bars is nearly 17 hours — a forwards count from
     midnight would run past the day it was meant to land in. Forex is continuous,
     so a series crossing midnight is ordinary rather than a fixture cheat.
+
+    Callers pass enough bars for the PREVIOUS session to have 200 behind it as
+    well, not just the final one. Freshness evaluates the conditions at the
+    previous session's close using that session's own averages, and a 200 that
+    does not exist yet is unknowable, which refuses — correctly, but it would
+    make these tests fail for a reason that has nothing to do with barriers.
     """
     out = []
     for i in range(count, 0, -1):
@@ -228,7 +234,7 @@ def test_a_forex_scanner_fires_on_a_break_beyond_every_level(
     from flat daily bars, on top of it. One bar away from that clears or breaks
     every level at once, in whichever direction it went."""
     end = at(FRIDAY, 12, 0)
-    flat = _series(end, 260, 1.1000)
+    flat = _series(end, 500, 1.1000)
     moved = bar(FRIDAY, 12, 0, close=final, high=final + 0.001,
                 low=final - 0.001)
 
@@ -249,7 +255,7 @@ def test_the_forex_barrier_is_the_hardest_level_it_cleared():
     daily BC at 1.06795 binding at 0.003%, with the weekly and monthly BCs and
     all three averages further away."""
     end = at(FRIDAY, 12, 0)
-    flat = _series(end, 260, 1.1000)
+    flat = _series(end, 500, 1.1000)
     moved = bar(FRIDAY, 12, 0, close=1.0500, high=1.0501, low=1.0499)
 
     cache = FakeCache({("EURUSD=X", "5m"): flat + [moved],

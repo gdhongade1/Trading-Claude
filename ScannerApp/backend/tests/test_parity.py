@@ -50,6 +50,13 @@ pytestmark = pytest.mark.parity
 # Passing 0 here would compare 30 names that broke out on the test date against
 # every name currently beyond its levels, and the containment would fail for a
 # reason that has nothing to do with bars.
+#
+# BOTH sides are now unfiltered. The app's directional scanners carry
+# `fresh_sessions=0` of their own, so `runner.run` is handed the same OFF, and
+# for the same reason: this suite exists to check that two codebases read the
+# same bars, averages and CPRs, and a dating rule on one side only would
+# convert a level disagreement into an arithmetic one. The dating itself is
+# tested in `test_freshness.py`.
 OFF = -1
 
 
@@ -85,7 +92,7 @@ def app_hits(world, settled) -> dict[str, set[str]]:
     from app import boards
     out = runner.run(boards.get(HOURLY), cache, symbols,
                      session_end(settled) + timedelta(minutes=1),
-                     fetch_live=False)
+                     fetch_live=False, fresh_sessions=OFF)
     assert out.status == "ok", out.note
     return {sid: {h.symbol for h in hits}
             for sid, hits in out.by_scanner().items()}

@@ -40,6 +40,10 @@ export interface ScannerPanel {
   min_body_frac: number;
   /** "" | "triggered" | "armed" — which end of the LL CRC sequence. */
   llcrc: string;
+  /** Sessions the breakout may be old. Negative means the panel is not dated
+   *  at all and lists a standing state — a coil, or a setup that dates its own
+   *  break. 0 means the crossing must have begun in the session scanned. */
+  fresh_sessions: number;
   hits: Row[];
 }
 
@@ -98,22 +102,6 @@ export const fetchUniverses = () =>
     "/api/universes");
 
 export const fetchHealth = () => get<Record<string, unknown>>("/api/health");
-
-export const fetchHistory = (symbol: string) =>
-  get<{ symbol: string; appearances: number; rows: HistoryRow[] }>(
-    `/api/scans/history?symbol=${encodeURIComponent(symbol)}`,
-  );
-
-export interface HistoryRow {
-  scanner_id: string;
-  timeframe: string;
-  fired_at: string;
-  close: number;
-  barrier: number;
-  barrier_name: string;
-  distance_pct: number;
-  bar_label: string;
-}
 
 export async function runNow(tf: Timeframe): Promise<RunInfo> {
   const res = await fetch(`/api/scans/run?timeframe=${tf}`, { method: "POST" });

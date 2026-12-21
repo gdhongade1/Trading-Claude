@@ -1,5 +1,14 @@
 /**
- * One board per timeframe, bullish and bearish side by side.
+ * One board per timeframe, one tab per side.
+ *
+ * ### Why the sides are tabs and not columns
+ *
+ * Side by side they competed for the same screen and neither fitted: twelve
+ * panels of up to fifty rows each. In practice you are looking for longs or
+ * for shorts, not both at once, so the choice belongs in the navigation. The
+ * coil panels get a third tab because they are neither - a narrow range is
+ * narrow whichever way you mean to trade it, and listing them under both sides
+ * double-counted the names.
  *
  * ### The bar banner is not decoration
  *
@@ -20,12 +29,22 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Board, ScannerPanel, Timeframe } from "./api";
 import { fetchBoard, runNow } from "./api";
-import { HistoryPanel } from "./History";
 
 // "forex" is a board, not an interval. Its bars are 5m while the schedule is
 // being proven and 60m in production, so naming the tab after either would be
 // wrong half the time - the board states its own bar below the tabs.
 const TIMEFRAMES: Timeframe[] = ["hourly", "daily", "weekly", "forex"];
+
+// The order the side tabs appear in. "neutral" is the coil panels, and its tab
+// is hidden on a board that has none - the forex board carries two scanners and
+// neither of them is a coil, so it must not grow an empty tab.
+type Side = "bullish" | "bearish" | "neutral";
+const SIDES: Side[] = ["bullish", "bearish", "neutral"];
+const SIDE_LABELS: Record<Side, string> = {
+  bullish: "Bullish",
+  bearish: "Bearish",
+  neutral: "Coiled",
+};
 
 // Scheduled ticks are five minutes apart at the closest, so polling once a
 // minute is plenty to pick one up without hammering a scan that takes 30s.
@@ -40,7 +59,7 @@ export default function App() {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
-  const [symbol, setSymbol] = useState<string | null>(null);
+  const [side, setSide] = useState<Side>("bullish");
 
   const load = useCallback(async (tf: Timeframe, uni: string) => {
     try {
@@ -74,9 +93,15 @@ export default function App() {
   }
 
   const panels = board?.scanners ?? [];
-  const longs = panels.filter((p) => p.side === "bullish");
-  const shorts = panels.filter((p) => p.side === "bearish");
-  const neutral = panels.filter((p) => p.side === "neutral");
+  // Counted per side so the tabs can carry their row totals, and so a side
+  // with no panels at all on this board does not get a tab.
+  const bySide = (s: Side) => panels.filter((p) => p.side === s);
+  const available = SIDES.filter((s) => bySide(s).length > 0);
+  // Switching to a board that has no panels for the chosen side would render
+  // an empty page under a tab that is not there. Fall back to the first side
+  // the board does have.
+  const shown: Side = available.includes(side) ? side : (available[0] ?? "bullish");
+  const chosen = bySide(shown);
 
   return (
     <div className="app">
@@ -109,33 +134,31 @@ export default function App() {
         <div key={note} className="banner warn">{note}</div>
       ))}
 
+      {board && available.length > 1 && (
+        <nav className="sides">
+          {available.map((s) => (
+            <button
+              key={s}
+              className={`tab side-${s}${s === shown ? " on" : ""}`}
+              onClick={() => setSide(s)}
+            >
+              {SIDE_LABELS[s]}
+              <span className="tally">
+                {bySide(s).reduce((n, p) => n + p.hits.length, 0)}
+              </span>
+            </button>
+          ))}
+        </nav>
+      )}
+
       <main>
-        <section>
-          <h2 className="long">Bullish</h2>
-          {longs.map((p) => (
-            <Panel key={p.id} panel={p} onPick={setSymbol} />
-          ))}
-        </section>
-        <section>
-          <h2 className="short">Bearish</h2>
-          {shorts.map((p) => (
-            <Panel key={p.id} panel={p} onPick={setSymbol} />
-          ))}
-        </section>
-        {neutral.length > 0 && (
-          <section>
-            {/* Once, not mirrored per side: a narrow range is narrow and a
-                cluster is tight whichever way you mean to trade it. Listing
-                these under both headings would double-count the names. */}
-            <h2 className="neutral">Coiled &mdash; direction-free</h2>
-            {neutral.map((p) => (
-              <Panel key={p.id} panel={p} onPick={setSymbol} />
-            ))}
-          </section>
+        {chosen.map((p) => (
+          <Panel key={p.id} panel={p} />
+        ))}
+        {board && chosen.length === 0 && (
+          <p className="empty">No scanners on this board.</p>
         )}
       </main>
-
-      {symbol && <HistoryPanel symbol={symbol} onClose={() => setSymbol(null)} />}
     </div>
   );
 }
@@ -225,7 +248,7 @@ function BarBanner({ board }: { board: Board }) {
   );
 }
 
-function Panel({ panel, onPick }: { panel: ScannerPanel; onPick: (s: string) => void }) {
+function Panel({ panel }: { panel: ScannerPanel }) {
   return (
     <article className="panel">
       <header>
@@ -256,7 +279,7 @@ function Panel({ panel, onPick }: { panel: ScannerPanel; onPick: (s: string) => 
           </thead>
           <tbody>
             {panel.hits.map((h) => (
-              <tr key={h.symbol} onClick={() => onPick(h.symbol)}>
+              <tr key={h.symbol}>
                 <td className="sym">{h.symbol}</td>
                 <td className="n">{h.close.toFixed(2)}</td>
                 <td>{h.barrier_name}</td>
@@ -294,6 +317,13 @@ function describe(p: ScannerPanel): string {
     parts.push("lower low → closed through its high → retested → closed through again");
   if (p.llcrc === "armed")
     parts.push("lower low → closed through its high → retested, awaiting the close through");
+  // Said out loud, because its effect is invisible: it halves these lists, and
+  // without the clause a name the reader knows is above its stack reads as a
+  // bug rather than as old news. Only the dated panels say it - the coils and
+  // the setups that date their own break carry a negative value.
+  if (p.fresh_sessions === 0) parts.push("crossed in this session");
+  else if (p.fresh_sessions > 0)
+    parts.push(`crossed within ${p.fresh_sessions + 1} sessions`);
   return parts.join(" · ");
 }
 

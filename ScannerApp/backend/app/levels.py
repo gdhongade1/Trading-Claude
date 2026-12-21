@@ -36,7 +36,7 @@ scanners refuse rather than pass.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
@@ -78,6 +78,12 @@ class SymbolView:
     # What LLReclaim's engine knew about the lower-low reclaim at this bar's
     # close. None when no setup is live - see llcrc.py.
     reclaim: object | None = None
+    # The view at the CLOSE of the PREVIOUS session of this timeframe, built
+    # with its OWN averages and its OWN CPRs. This is what dates a breakout;
+    # see `prior_session_view` for why it is a session and a whole view rather
+    # than the previous bar's close. Never nested: a prior view's own
+    # `prior_session` stays None.
+    prior_session: object | None = None
 
     @property
     def close(self) -> float:
@@ -212,6 +218,7 @@ def build(symbol: str, cache, timeframe: str, now, *,
           dow: dict[str, dict[date, Armed]] | None = None,
           swing_highs: dict | None = None,
           reclaims: dict | None = None,
+          with_prior_session: bool = False,
           market: Market = NSE) -> SymbolView | None:
     """Everything one scanner needs, or None when the symbol cannot be tested.
 
@@ -226,21 +233,80 @@ def build(symbol: str, cache, timeframe: str, now, *,
     if bar is None:
         return None
 
-    # SMAs are measured up to and including the chosen bar, so a forming bar's
-    # current price is in them. Anything after it is dropped.
-    upto = [b for b in bars if b.ts <= bar.ts]
-    smas = {p: v for p in sma_periods
-            if (v := rolling_sma(upto, p)) is not None}
+    # The chosen bar's index. `choose` returns a bar FROM `bars`, so this is a
+    # lookup rather than a search for an equal value.
+    i = next(k for k, b in enumerate(bars) if b.ts == bar.ts)
 
+    view = at_index(symbol, cache, bars, i, sma_periods=sma_periods,
+                    choice=choice)
     armed = {side: level for side, by_session in (dow or {}).items()
              if (level := by_session.get(bar.session)) is not None}
 
+    return replace(
+        view, dow=armed,
+        # Both keyed by the bar's own timestamp, so a forming bar gets what was
+        # knowable before IT and a completed bar gets what was knowable before
+        # IT - never each other's.
+        swing_high=(swing_highs or {}).get(bar.ts),
+        reclaim=(reclaims or {}).get(bar.ts),
+        prior_session=(prior_session_view(symbol, cache, bars, i,
+                                          sma_periods=sma_periods,
+                                          choice=choice)
+                       if with_prior_session else None),
+    )
+
+
+def at_index(symbol: str, cache, bars: list, i: int, *,
+             sma_periods: tuple[int, ...], choice) -> SymbolView:
+    """The view as of bar `i`, with bar `i`'s OWN averages and CPRs.
+
+    Separated from `build` so freshness can point it at a past bar. Everything
+    is measured up to and including bar `i` and nothing after it, which is what
+    makes the result a statement about that moment rather than about now.
+    """
+    bar = bars[i]
+    upto = bars[:i + 1]
+    smas = {p: v for p in sma_periods
+            if (v := rolling_sma(upto, p)) is not None}
     return SymbolView(symbol=symbol, bar=bar, choice=choice,
                       cprs=cprs_in_force(cache, symbol, bar.session),
-                      smas=smas, dow=armed,
-                      prev_close=upto[-2].close if len(upto) > 1 else None,
-                      # Both keyed by the bar's own timestamp, so a forming bar
-                      # gets what was knowable before IT and a completed bar
-                      # gets what was knowable before IT - never each other's.
-                      swing_high=(swing_highs or {}).get(bar.ts),
-                      reclaim=(reclaims or {}).get(bar.ts))
+                      smas=smas,
+                      prev_close=upto[-2].close if len(upto) > 1 else None)
+
+
+def prior_session_view(symbol: str, cache, bars: list, i: int, *,
+                       sma_periods: tuple[int, ...],
+                       choice) -> SymbolView | None:
+    """The view at the CLOSE of the session before bar `i`'s, or None.
+
+    ### Why the session, and not simply the previous bar
+
+    This is what dates a breakout, and `CPR/cprscan/swing.py:683` records what
+    goes wrong if bars are used instead. On 2026-12-02 HDFCBANK had been above
+    its barrier since early November, dipped below the weekly TC for three
+    hourly bars from 09:15, and recovered at 12:15 — a bar-counting rule
+    reported "crossed 3 bars ago" and put a month-old breakout at the top of a
+    list whose whole purpose is to find new ones. Any name oscillating around
+    its levels re-arms that clock every time it wobbles, so the names that look
+    freshest are the ones that have sat there longest.
+
+    A session close is the smallest unit an intraday wobble cannot re-arm.
+
+    ### Why a whole view and not just a close
+
+    Because the levels move. `swing.py:660` puts it exactly: judged against
+    that bar's own barrier, never today's — the weekly CPR steps weekly and the
+    moving averages move every bar, so reusing the current ones would misdate
+    every crossing. `prev_close` on `SymbolView` is the other thing: a previous
+    close compared against TODAY's level, which is correct for a fixed pivot
+    like a swing high and wrong for an average.
+
+    None when no earlier session exists in the series, which the freshness
+    check reads as a refusal rather than as "it must be new".
+    """
+    session = bars[i].session
+    for k in range(i - 1, -1, -1):
+        if bars[k].session < session:
+            return at_index(symbol, cache, bars, k,
+                            sma_periods=sma_periods, choice=choice)
+    return None

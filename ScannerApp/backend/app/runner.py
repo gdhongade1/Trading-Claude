@@ -24,7 +24,7 @@ runs, and a stale tick returns a status instead of hits.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
 from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
@@ -202,7 +202,8 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                  periods: tuple[int, ...],
                  dow_sides: tuple[str, ...] = (),
                  swing_strength: int | None = None,
-                 want_llcrc: bool = False) -> None:
+                 want_llcrc: bool = False,
+                 want_prior: bool = False) -> None:
     """Build one view per mode and test every scanner against its own mode.
 
     Two scanners differing only in mode (`h_bull_full` and `h_bull_full_atc`)
@@ -222,6 +223,7 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
         mode: levels.build(symbol, reader, board.interval, now,
                            sma_periods=periods, forming=mode.forming, dow=dow,
                            swing_highs=swings, reclaims=reclaims,
+                           with_prior_session=want_prior,
                            market=board.market)
         for mode in modes
     }
@@ -279,14 +281,40 @@ def _fetch_today(out: ScanRun, board, symbols: list[str],
         out.note = (out.note + f" {interval}:{rep.got}/{rep.asked}").strip()
 
 
+def _dating(board_id: str, scanners: tuple, override: int | None
+            ) -> tuple[tuple, bool]:
+    """The board's scanners under `override`, and whether any of them dates.
+
+    Two answers from one place because they must agree: if a scanner dates its
+    crossing, `_scan_symbol` has to build the prior-session view for it, and a
+    board where nobody dates must not pay for one. Getting that pair out of step
+    would either cost a second view per symbol for nothing or refuse every row
+    on the board.
+
+    `override` of None leaves each scanner's own setting alone, which is what a
+    tick wants. A value is a blunt instrument on purpose: the parity suite needs
+    the whole board undated in one call, and a per-scanner override would be a
+    second way to configure the same thing.
+    """
+    if override is None:
+        return scanners, registry.wants_freshness(board_id)
+    return (tuple(replace(s, fresh_sessions=override) for s in scanners),
+            override >= 0)
+
+
 def run(board, cache, symbols: list[str], now: datetime, *,
-        fetch_live: bool = True, sma_periods: tuple[int, ...] | None = None
-        ) -> ScanRun:
+        fetch_live: bool = True, sma_periods: tuple[int, ...] | None = None,
+        fresh_sessions: int | None = None) -> ScanRun:
     """Fire every scanner on `board`. Never raises.
 
     `board` carries the market whose session decides when a bar has closed, the
     interval to read, and the id everything downstream keys on. Those used to be
     one string; the forex board reads 60m like the hourly one, so they split.
+
+    `fresh_sessions` overrides every scanner's own dating setting at once. None
+    means "each scanner decides", which is what a tick wants. The parity suite
+    passes -1 so both it and the CPR CLI run undated and the comparison stays
+    about bars, averages and CPRs.
     """
     out = ScanRun(timeframe=board.id, fired_at=now)
     scanners = registry.for_timeframe(board.id)
@@ -363,9 +391,16 @@ def run(board, cache, symbols: list[str], now: datetime, *,
     # scanner, so `params_for` is never asked for a preset it does not have.
     want_llcrc = registry.wants_llcrc(board.id)
 
+    # Freshness dates each crossing against the previous session's close, which
+    # needs that session's own averages and CPRs - one extra view per symbol per
+    # mode, shared by every scanner on the board. Measured at +0.6s on the
+    # hourly board and +0.3s on the daily, across 497 symbols.
+    scanners, want_prior = _dating(board.id, scanners, fresh_sessions)
+
     for symbol in symbols:
         _scan_symbol(out, symbol, reader, scanners, modes, board, now,
-                     periods, dow_sides, swing_strength, want_llcrc)
+                     periods, dow_sides, swing_strength, want_llcrc,
+                     want_prior)
 
     _warn_about_the_universe(out, len(symbols), periods)
 

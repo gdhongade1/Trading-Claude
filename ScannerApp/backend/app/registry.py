@@ -43,7 +43,7 @@ explicit condition set is meant to prevent.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from . import llcrc
@@ -145,6 +145,18 @@ class Scanner:
     # produce a barrier, but it is not a CPR or an average and the registry
     # cannot name it as a number. `dow=True` says "ask the view for it".
     dow: bool = False
+
+    # --- freshness: the EVENT, not the state ------------------------------- #
+    # How many sessions ago the breakout may have begun. NEGATIVE disables the
+    # check; 0 is a real setting meaning "it began in the session being
+    # scanned", which is why it cannot double as the off switch - the same
+    # convention, for the same reason, as `SwingParams.fresh_sessions` in
+    # CPR/cprscan/swing.py.
+    #
+    # Without this, "closed above every CPR and SMA" is a question about where
+    # price IS, so a name that crossed on Monday is still on Wednesday's list.
+    # The board exists to report the crossing. See `_is_fresh`.
+    fresh_sessions: int = -1
 
     mode: Mode = Mode.CLOSED
     group: str = ""
@@ -394,6 +406,49 @@ def _llcrc_ok(scanner: Scanner, view) -> bool:
     return reclaim.is_armed
 
 
+def _conditions_hold(scanner: Scanner, view) -> bool | None:
+    """Do every one of this scanner's price-vs-level conditions hold on `view`?
+
+    None when any level is unknowable, which every caller reads as a refusal
+    rather than as a verdict. Extracted so `evaluate` and `_is_fresh` share one
+    definition of "the conditions hold" - two copies would be two chances for
+    the live board and the freshness gate to disagree about what the scanner
+    even asks.
+    """
+    conditions = _required(scanner, view)
+    if conditions is None:
+        return None
+    return all(test.holds(view.close, level) for _, level, test in conditions)
+
+
+def _is_fresh(scanner: Scanner, view) -> bool:
+    """Did this breakout begin in the session being scanned?
+
+    The conditions hold now - `evaluate` has already checked that. The question
+    here is whether they ALSO held at the close of the previous session. If
+    they did, the crossing is old news and the name has been sitting where it
+    crossed.
+
+    Measured against the prior session's OWN averages and OWN CPRs, which is
+    the whole reason `prior_session` is a view rather than a number. See
+    `levels.prior_session_view` for the two bugs that shape this.
+
+    Refuses when the answer is unknowable - no prior session in the series, or
+    an average that had not formed yet. "Cannot tell" is not "must be new": a
+    symbol whose 200 SMA only just formed would otherwise appear as a fresh
+    breakout on every board at once.
+    """
+    if scanner.fresh_sessions < 0:
+        return True
+    prior = view.prior_session
+    if prior is None:
+        return False
+    held = _conditions_hold(scanner, prior)
+    if held is None:
+        return False
+    return not held
+
+
 def _llcrc_hit(scanner: Scanner, view) -> Hit:
     """A hit whose headline level is the reclaim trigger, not the barrier.
 
@@ -583,15 +638,19 @@ def evaluate(scanner: Scanner, view) -> Hit | None:
     conditions = _required(scanner, view)
     if conditions is None:
         return None
-    for _, level, test in conditions:
-        if not test.holds(close, level):
-            return None
+    if not all(test.holds(close, level) for _, level, test in conditions):
+        return None
 
     # Checked after the levels, not before: both of its tests are about this
     # candle, and a candle shape means nothing on a name that failed the stack.
     if not _swing_break_ok(scanner, view):
         return None
     if not _llcrc_ok(scanner, view):
+        return None
+
+    # Last, because it re-evaluates the conditions above against an earlier
+    # bar: no point dating a breakout on a name that has not broken out.
+    if not _is_fresh(scanner, view):
         return None
 
     # The reclaim lists name their own row - see `_llcrc_hit`.
@@ -1226,6 +1285,44 @@ FOREX_SCANNERS: tuple[Scanner, ...] = (
 SCANNERS = (SCANNERS + DAILY_SCANNERS + WEEKLY_SCANNERS + DOW_SCANNERS
             + SWING_SCANNERS + LLCRC_SCANNERS + FOREX_SCANNERS)
 
+
+# --------------------------------------------------------------------------- #
+# Freshness, applied as a RULE rather than written on 28 rows.
+#
+# "Closed above every CPR and SMA" is a question about where price IS, so
+# without a date a name that crossed on Monday is still on Wednesday's list.
+# Every price-vs-level scanner therefore reports only crossings that began in
+# the session being scanned.
+#
+# Three families are left alone, each for its own reason:
+#
+#   structural   A narrow CPR is narrow and a cluster is tight; neither is a
+#                crossing, so there is nothing to date. `swing.py:604` reaches
+#                the same conclusion and skips freshness for the squeeze.
+#   dow          Already requires the previous BAR to have been on the other
+#                side of the same level - a fixed pivot, so the bar-level rule
+#                is both correct and stricter.
+#   swing/llcrc  Likewise. `_swing_break_ok` and `_llcrc_ok` each date their
+#                own break. Adding a session gate on top would mean two rules
+#                had to be read together to know what a panel contains.
+#
+# Stated here once so a scanner added later inherits it instead of needing to
+# remember it. `test_registry.py` asserts the partition over the whole
+# registry rather than per id, for the same reason.
+# --------------------------------------------------------------------------- #
+
+FRESH_SESSIONS = 0
+
+
+def _dates_its_crossing(s: Scanner) -> bool:
+    return not (s.is_structural or s.is_dow or s.swing_breakout or s.llcrc)
+
+
+SCANNERS = tuple(
+    replace(s, fresh_sessions=FRESH_SESSIONS) if _dates_its_crossing(s) else s
+    for s in SCANNERS
+)
+
 BY_ID = {s.id: s for s in SCANNERS}
 
 
@@ -1261,6 +1358,17 @@ def wants_llcrc(timeframe: str) -> bool:
     LL CRC scanner should not read the bars at all.
     """
     return any(s.llcrc for s in for_timeframe(timeframe))
+
+
+def wants_freshness(timeframe: str) -> bool:
+    """Does any scanner on this board need the prior session's view built?
+
+    The runner gates on this. Building it costs one extra set of averages and
+    one CPR lookup per symbol - about 0.4s across 497 symbols on the hourly
+    board, measured through `TickReader` - and a board where nothing asks
+    should not pay even that.
+    """
+    return any(s.fresh_sessions >= 0 for s in for_timeframe(timeframe))
 
 
 def sma_periods_for(timeframe: str) -> tuple[int, ...]:
