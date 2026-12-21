@@ -90,6 +90,19 @@ def test_a_panel_says_whether_it_lists_a_crossing_or_a_state(client):
     assert by_id["h_bull_llcrc"]["fresh_sessions"] < 0
 
 
+def test_a_reclaim_panel_says_how_far_the_high_must_be_cleared(client):
+    """The panel prints these. Without them "closed through its high" reads as
+    satisfied by a single tick, which is exactly the row that was reported."""
+    by_id = {s["id"]: s for s in client.get("/api/scanners").json()["scanners"]}
+    armed = by_id["h_bull_llcrc_armed"]
+    assert armed["min_breach_pct"] > 0
+    assert armed["require_ll_upper_wick"] is True
+    # A scanner that asks nothing of reclaims reports the inert defaults rather
+    # than omitting the keys, so the UI can test them without a guard.
+    assert by_id["h_bull_full"]["min_breach_pct"] == 0
+    assert by_id["h_bull_full"]["require_ll_upper_wick"] is False
+
+
 # --- the board ---------------------------------------------------------------- #
 
 def test_an_empty_store_gives_an_empty_board_not_an_error(client):

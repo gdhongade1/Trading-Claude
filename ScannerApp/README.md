@@ -23,7 +23,7 @@ ScannerApp/
       settle.py     post-close refresh of the shared cache
       schedule.py   APScheduler, IST, market days only
       main.py       FastAPI assembly
-    tests/          380 fast + 11 parity
+    tests/          400 fast + 11 parity
   frontend/         Vite + React + TypeScript
 ```
 
@@ -292,7 +292,7 @@ grow an empty tab.
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 380, no network, frozen clock
+python3 -m pytest -q                 # 400, no network, frozen clock
 python3 -m pytest -m parity -q       # 11, against the real cache (~37s)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -836,6 +836,80 @@ MUTHOOTFIN 2500.10/2450.60, ARE&M 727.95/713.30, REDINGTON 315.95/302.30,
 NTPCGREEN 81.41/79.65, PFOCUS 247.50/222.20 — including both `SWEPT` tags.
 A disagreement here would have meant the adapter was feeding the engine
 something different from what the CLI feeds it.
+
+**This check covered `1d` only, and shipping it on three boards was the gap.**
+The hourly board was never compared, and that is where the pattern degenerates —
+see the next section. It has since been compared, on `--interval 60m --preset
+swing` over 478 symbols at the same last bar (2026-12-18 13:15):
+
+| | CLI | this adapter |
+|---|---|---|
+| retested / armed | 10 | 10 |
+| triggered **on the last bar** | 4 | 4 |
+| triggered, listed awaiting fill | 11 | — |
+
+Both name-for-name: the armed ten identical, and ADANIGREEN, ASIANPAINT, IRFC
+and TATAELXSI on the trigger. The third row is the documented difference rather
+than a disagreement — the CLI keeps a completed setup on screen until it fills,
+while `triggered_here` reports it once, at the bar the engine knew. So the
+adapter was never the problem; the *scope* of the verification was.
+
+#### The reclaim has to be a real one
+
+Reported from the UI as *"the LL candle's high is not at all broken once"*. It
+had been broken — PRESTIGE armed on 2026-12-21 with a close of 1650.60 against a
+1649.50 trigger — by **1.10 points, 0.067%**, on a gap-down bar that opened *at*
+its high, so nothing had ever traded through the price being reclaimed.
+
+Nothing was miscomputed. `llr.py scan` on the same settled bars agrees that no
+setup exists, truncating the series never changes a past verdict, and the state
+machine reached RETESTED by its own rules. **"Closed through the high" is simply
+satisfied by a single tick**, and the engine has no notion of how far.
+
+| | hourly | daily |
+|---|---|---|
+| median breach of the LL high | **0.565%** | 1.977% |
+| 25th percentile | 0.230% | 0.797% |
+| LL candle is a 09:15 session-open bar | **43%** | — |
+| LL candle's high == its open | 13% | 10% |
+
+The hourly figures are the cost of `allow_overnight_carry=True` on an intraday
+board: an overnight gap-down makes the session's first bar a pivot low far more
+often than chance, and such a bar frequently opens at its high. The measured
+edge behind this pattern (+0.228 R, t = +4.11) is a **daily** result, and the
+two columns above are most of the difference.
+
+So both LL CRC conditions now require the break to be real: the reclaim close
+must clear the LL candle's high by **≥ 0.30%** (`MIN_BREACH_PCT`), and that
+candle must have traded above its own open (`require_ll_upper_wick`). Applied as
+a rule over the generated scanner tuple, so a fifth variant added later inherits
+it. At one settled instant:
+
+| panel | before | after |
+|---|---|---|
+| `h_bull_llcrc_armed` | 10 | **2** |
+| `h_bull_llcrc` | 4 | **2** |
+| `d_bull_llcrc_armed` | 3 | **0** |
+| `w_bull_llcrc_armed` | 6 | **5** |
+
+All four reported names drop — PRESTIGE 0.067% on a gap-open candle, OBEROIRLTY
+0.088%, HCLTECH 0.193% on a gap-open candle, IDEA 0.271%.
+
+**0.30% is a judgement, not a measured optimum.** LLReclaim has a backtest that
+could sweep it properly and has not been asked to. Said here rather than left to
+read as tuned.
+
+##### The bug this found in the adapter
+
+The first implementation accumulated the high-water mark as the walk advanced
+and reported a **negative** breach on OBEROIRLTY — impossible for a setup that
+reached RETESTED, since reaching it required a close through the level.
+`replay_confirmation_window=True` replays the bars between a pivot and its
+confirmation *inside a single* `on_bar`, so a breach occurring in that window
+never surfaces to the caller's loop. `Reclaim.best_close` is now read off the
+series by slice instead, bounded by the setup's own expiry. The invariant — no
+armed or triggered setup may report a non-positive breach — is a test, checked
+against 6,718 real occurrences.
 
 #### Two settings that would have emptied three boards silently
 

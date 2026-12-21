@@ -298,6 +298,11 @@ def _scanner_dict(s: registry.Scanner) -> dict:
             "swing_breakout": s.swing_breakout,
             "min_body_frac": s.min_body_frac,
             "llcrc": s.llcrc,
+            # Stated in the panel: "closed through the high" is satisfied by a
+            # single tick, and a reader who knows a name retested its level
+            # needs to see why it is absent.
+            "min_breach_pct": s.min_breach_pct,
+            "require_ll_upper_wick": s.require_ll_upper_wick,
             # Negative means the panel lists a standing state; 0 or more means
             # it lists a crossing and the reader needs telling, or a name they
             # know is above the stack will look like a missing row.

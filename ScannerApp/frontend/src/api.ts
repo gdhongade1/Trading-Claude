@@ -44,6 +44,14 @@ export interface ScannerPanel {
   min_body_frac: number;
   /** "" | "triggered" | "armed" — which end of the LL CRC sequence. */
   llcrc: string;
+  /** How far the reclaim close must clear the lower-low candle's high, in
+   *  percent of that level. "Closed through the high" is otherwise satisfied by
+   *  a single tick — 0.067% on a real row that was reported as a bug. */
+  min_breach_pct: number;
+  /** Whether the lower-low candle must have traded above its own open. A
+   *  gapped-down session often opens at its high, so the level being reclaimed
+   *  is where the gap started rather than a price anyone defended. */
+  require_ll_upper_wick: boolean;
   /** Sessions the breakout may be old. Negative means the panel is not dated
    *  at all and lists a standing state — a coil, or a setup that dates its own
    *  break. 0 means the crossing must have begun in the session scanned. */

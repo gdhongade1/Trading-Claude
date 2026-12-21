@@ -326,6 +326,13 @@ function describe(p: ScannerPanel): string {
     parts.push("lower low → closed through its high → retested → closed through again");
   if (p.llcrc === "armed")
     parts.push("lower low → closed through its high → retested, awaiting the close through");
+  // Said out loud for the same reason the freshness clause is: these halve the
+  // reclaim lists, and a reader who can see a name retested its level would
+  // otherwise read its absence as a fault.
+  if (p.llcrc && p.min_breach_pct > 0)
+    parts.push(`clearing that high by ≥ ${p.min_breach_pct}%`);
+  if (p.llcrc && p.require_ll_upper_wick)
+    parts.push("on a candle that traded above its own open");
   // Said out loud, because its effect is invisible: it halves these lists, and
   // without the clause a name the reader knows is above its stack reads as a
   // bug rather than as old news. Only the dated panels say it - the coils and

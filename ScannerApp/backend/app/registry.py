@@ -149,6 +149,28 @@ class Scanner:
     # Combines freely with the CPR and SMA sets, which is the whole of the
     # second requested scanner: LL CRC plus "above everything".
     llcrc: str = ""
+    # The reclaim close must clear the LL candle's high by at least this much,
+    # in percent of the level, and the LL candle must have traded above its own
+    # open.
+    #
+    # Both exist because "closed through the high" is satisfied by a single
+    # tick. PRESTIGE armed on the hourly board on 2026-12-21 with a close of
+    # 1650.60 against a 1649.50 trigger - 1.10 points, 0.067% - on a gap-down
+    # bar that opened AT its high, so nothing had ever traded through the price
+    # being reclaimed. It was reported as a bug from the UI and it was not one:
+    # the engine and the adapter are both faithful, and `llr.py scan` agrees
+    # with them. The list was simply admitting noise.
+    #
+    # Across the hourly history the median armed setup clears by 0.565% and the
+    # bottom quartile by under 0.230%; the daily median is 1.977%. The pattern's
+    # measured edge (+0.228 R, t = +4.11) is a DAILY result, which is most of
+    # why the hourly board needed this and the daily one barely notices it.
+    #
+    # 0.3 is a judgement, not a measured optimum - LLReclaim's backtest can
+    # settle it and has not been asked to. Said plainly here so nobody reads it
+    # as tuned.
+    min_breach_pct: float = 0.0
+    require_ll_upper_wick: bool = False
 
     # --- Dow structure ---------------------------------------------------- #
     # Neither of the two kinds above. The level comes from `dowbreak.structure`
@@ -413,9 +435,26 @@ def _llcrc_ok(scanner: Scanner, view) -> bool:
     reclaim = view.reclaim
     if reclaim is None:
         return False
+    if not _break_is_real(scanner, reclaim):
+        return False
     if scanner.llcrc == llcrc.TRIGGERED:
         return bool(reclaim.triggered_here)
     return reclaim.is_armed
+
+
+def _break_is_real(scanner: Scanner, reclaim) -> bool:
+    """Was the LL candle's high actually taken, or merely touched?
+
+    Checked for both states. An armed setup has breached by definition - the
+    engine required a close above the level to reach RETESTED - so the only
+    question left is by HOW MUCH, and `Reclaim.breach_pct` answers it from
+    closes up to the stamped bar only.
+    """
+    if scanner.min_breach_pct > 0 and \
+            reclaim.breach_pct < scanner.min_breach_pct:
+        return False
+    return not (scanner.require_ll_upper_wick
+                and not reclaim.ll_traded_above_open)
 
 
 def _conditions_hold(scanner: Scanner, view) -> bool | None:
@@ -1281,6 +1320,20 @@ LLCRC_SCANNERS: tuple[Scanner, ...] = tuple(
             llcrc=llcrc.ARMED,
             above_cprs=ALL_CPRS, above_smas=STACK),
     )
+)
+
+# The reclaim has to be a real one. Applied as a rule over the generated tuple
+# rather than typed into four constructors, so an LL CRC scanner added later
+# cannot ship without it - the same shape as `FRESH_SESSIONS` below.
+#
+# 0.30% clears roughly the bottom quartile of hourly armed setups and about 8%
+# of daily ones. See `Scanner.min_breach_pct` for the measurement and for the
+# plain statement that this number is a judgement rather than an optimum.
+MIN_BREACH_PCT = 0.30
+
+LLCRC_SCANNERS = tuple(
+    replace(s, min_breach_pct=MIN_BREACH_PCT, require_ll_upper_wick=True)
+    for s in LLCRC_SCANNERS
 )
 
 

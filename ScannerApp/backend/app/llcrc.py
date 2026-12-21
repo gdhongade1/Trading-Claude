@@ -94,10 +94,45 @@ class Reclaim:
     # state alone would relist a name every bar, the inflation the Dow and
     # swing-break scanners each guard against separately.
     triggered_here: bool = False
+    # The highest close since the LL candle, using only bars up to and
+    # including the one being stamped. 0.0 before any close followed it.
+    best_close: float = 0.0
+    # The LL candle's OPEN. Its high is `trigger_level`; when the two are equal
+    # the candle never traded above its open - see `ll_traded_above_open`.
+    ll_open: float = 0.0
 
     @property
     def is_armed(self) -> bool:
         return self.state is SetupState.RETESTED
+
+    @property
+    def breach_pct(self) -> float:
+        """How far the best close since the LL got ABOVE its high, in percent.
+
+        Zero or negative means the level was never convincingly taken. This is
+        the number the hourly board was missing: PRESTIGE on 2026-12-21 armed on
+        a close of 1650.60 against a 1649.50 trigger - 1.10 points, 0.067%, and
+        invisible on a chart. Across the hourly history the median armed setup
+        breaches by 0.565% and the bottom quartile by under 0.230%, while the
+        daily median is 1.977%; the pattern's measured edge is a DAILY result,
+        and this is most of the difference between the two boards.
+        """
+        if self.trigger_level <= 0 or self.best_close <= 0:
+            return 0.0
+        return (self.best_close - self.trigger_level) \
+            / self.trigger_level * 100.0
+
+    @property
+    def ll_traded_above_open(self) -> bool:
+        """Did the LL candle ever print above its own open?
+
+        When a session gaps down, its first bar often opens at its high and
+        sells off, so the "high" being reclaimed is a price nothing traded
+        through - it is where the gap started. 43% of armed hourly setups mark a
+        09:15 bar as the lower low and 13% have high == open, which is the
+        structural cost of `allow_overnight_carry=True` on an intraday board.
+        """
+        return self.trigger_level > self.ll_open
 
     @property
     def risk_pct(self) -> float:
@@ -152,7 +187,30 @@ def reclaims(bars: list, params: EngineParams, symbol: str = "") -> dict:
     fired: dict = {}
     snapshots: dict = {}
 
-    for bar in to_ll_bars(bars):
+    ll_bars = to_ll_bars(bars)
+    # Position of every bar, so the high-water mark can be read off a slice.
+    at = {b.ts: i for i, b in enumerate(ll_bars)}
+
+    def best_close(ll_ts, upto_ts) -> float:
+        """Highest close strictly after the lower low, up to `upto_ts`.
+
+        Read from the SERIES rather than accumulated as the walk advances, and
+        that is not a style choice. `replay_confirmation_window=True` means the
+        engine replays the bars between a pivot and its confirmation inside a
+        single `on_bar`, so a breach that happened during that window never
+        surfaces to this loop - accumulating from out here reported a NEGATIVE
+        breach on OBEROIRLTY, which is impossible for a setup that reached
+        RETESTED, since reaching it required a close through the level.
+
+        Bounded by the setup's own expiry (12 + 12 + 8 bars), so the slice is
+        short however long the series is.
+        """
+        i, j = at.get(ll_ts), at.get(upto_ts)
+        if i is None or j is None or j <= i:
+            return 0.0
+        return max(b.close for b in ll_bars[i + 1:j + 1])
+
+    for bar in ll_bars:
         signal = engine.on_bar(bar)
         if signal is not None:
             # Stamped where the engine KNEW, which may be a later bar than the
@@ -167,6 +225,8 @@ def reclaims(bars: list, params: EngineParams, symbol: str = "") -> dict:
             invalidation_level=setup.invalidation_level,
             ll_ts=setup.pivot_bar.ts,
             swept=setup.swept,
+            best_close=best_close(setup.pivot_bar.ts, bar.ts),
+            ll_open=setup.pivot_bar.open,
         )
 
     # Applied afterwards rather than inline, because a signal can be stamped to
@@ -182,6 +242,8 @@ def reclaims(bars: list, params: EngineParams, symbol: str = "") -> dict:
             ll_ts=setup.pivot_bar.ts,
             swept=signal.swept,
             triggered_here=True,
+            best_close=best_close(setup.pivot_bar.ts, ts),
+            ll_open=setup.pivot_bar.open,
         )
     return snapshots
 

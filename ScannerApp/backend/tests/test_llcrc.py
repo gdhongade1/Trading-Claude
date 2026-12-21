@@ -252,3 +252,113 @@ def test_risk_pct_refuses_to_divide_by_a_nonsense_trigger():
     r = Reclaim(state=SetupState.RETESTED, trigger_level=0.0,
                 invalidation_level=0.0, ll_ts=EPOCH)
     assert r.risk_pct == 0.0
+
+
+# =========================================================================== #
+# Was the break real, or merely a touch?
+#
+# Reported from the UI as "the LL candle's high is not at all broken once". It
+# had been: PRESTIGE closed 1650.60 against a 1649.50 trigger on 2026-12-21 -
+# 1.10 points, 0.067% - on a gap-down bar that opened AT its high, so nothing
+# had ever traded through the price being reclaimed. Nothing here was wrong;
+# `llr.py scan` on the same bars agreed, and truncation never changes a past
+# verdict. The engine simply has no notion of HOW FAR a close got through, so
+# `Reclaim` grew one and `registry` reads it.
+# =========================================================================== #
+
+def test_breach_pct_measures_the_best_close_above_the_trigger():
+    """The fixture's final C closes at 157.0 against a 150.60 trigger."""
+    bars = _down_then_reclaim()
+    out = reclaims(bars, PARAMS, "TEST")
+    fired = next(r for r in out.values() if r.triggered_here)
+    assert fired.breach_pct == pytest.approx(
+        (157.0 - LL_TRIGGER) / LL_TRIGGER * 100, rel=1e-6)
+
+
+def test_breach_pct_never_counts_a_bar_the_stamped_one_cannot_see():
+    """The high-water mark is taken from closes up to and including the bar
+    being stamped. Reading later bars would make a setup look stronger at the
+    moment it armed than anyone could have known."""
+    bars = _down_then_reclaim()
+    out = reclaims(bars, PARAMS, "TEST")
+    for b in bars:
+        r = out.get(b.ts)
+        if r is None or r.best_close <= 0:
+            continue
+        upto = [x.close for x in bars if r.ll_ts < x.ts <= b.ts]
+        assert r.best_close == pytest.approx(max(upto)), b.ts
+
+
+def test_breach_pct_is_zero_before_any_close_follows_the_lower_low():
+    """PIVOT_MARKED with nothing after it yet is not a 0%-breach reclaim, and
+    `registry` refuses it rather than treating 0 as cleared."""
+    bars = _down_then_reclaim()
+    out = reclaims(bars, PARAMS, "TEST")
+    early = [r for r in out.values() if r.best_close <= 0]
+    assert all(r.breach_pct == 0.0 for r in early)
+
+
+def test_a_candle_that_traded_above_its_open_says_so():
+    bars = _down_then_reclaim()
+    out = reclaims(bars, PARAMS, "TEST")
+    live = next(iter(out.values()))
+    assert live.ll_traded_above_open is True
+    assert live.ll_open < live.trigger_level
+
+
+def test_a_gap_open_lower_low_candle_is_recognised():
+    """high == open: the session gapped down, opened at its high and sold off,
+    so the level being reclaimed is where the gap started rather than a price
+    anyone defended. 13% of armed hourly setups look like this."""
+    bars = _down_then_reclaim()
+    # Which bar the engine marks as the pivot is the zigzag's business, so it
+    # is located rather than assumed - hardcoding an index here would silently
+    # retarget the test if a turn moved.
+    pivot_ts = next(iter(reclaims(bars, PARAMS, "TEST").values())).ll_ts
+    i = next(k for k, b in enumerate(bars) if b.ts == pivot_ts)
+    assert bars[i].open < bars[i].high, "the unmodified pivot has an upper wick"
+
+    # Same high and low, but opening AT the high: a gap-down bar that sold off.
+    bars[i] = _bar(i, bars[i].high, bars[i].high, bars[i].low, bars[i].close)
+    out = reclaims(bars, PARAMS, "TEST")
+    live = [r for r in out.values() if r.ll_ts == pivot_ts]
+    assert live, "the fixture no longer forms a setup on that candle"
+    assert all(r.ll_traded_above_open is False for r in live)
+    assert all(r.ll_open == pytest.approx(r.trigger_level) for r in live)
+
+
+def test_risk_pct_still_reads_off_the_same_two_levels():
+    """Added fields must not have displaced the ones already relied on."""
+    bars = _down_then_reclaim()
+    live = next(iter(reclaims(bars, PARAMS, "TEST").values()))
+    assert live.risk_pct == pytest.approx(
+        (LL_TRIGGER - LL_INVALID) / LL_TRIGGER * 100)
+
+
+def test_an_armed_or_triggered_setup_never_reports_a_non_positive_breach():
+    """The invariant that caught a real bug here.
+
+    Reaching RETESTED or TRIGGERED required a close THROUGH the level, so the
+    high-water mark since the lower low must be above it. An earlier version
+    accumulated that mark as the walk advanced and reported a NEGATIVE breach on
+    OBEROIRLTY, because `replay_confirmation_window=True` replays the bars
+    between a pivot and its confirmation inside one `on_bar` and the breach
+    happened in there, unseen from outside. Checked across the real F&O hourly
+    history: 6,718 armed or triggered occurrences, none non-positive.
+    """
+    bars = _down_then_reclaim()
+    for r in reclaims(bars, PARAMS, "TEST").values():
+        if r.is_armed or r.triggered_here:
+            assert r.breach_pct > 0.0, r
+
+
+def test_the_breach_is_measured_from_the_pivot_not_from_the_series_start():
+    """A slice bug would quietly return the highest close of all time, which on
+    a recovering symbol passes every threshold."""
+    bars = _down_then_reclaim()
+    out = reclaims(bars, PARAMS, "TEST")
+    r = next(r for r in out.values() if r.triggered_here)
+    before_pivot = [b.close for b in bars if b.ts <= r.ll_ts]
+    assert r.best_close <= max(b.close for b in bars)
+    assert r.best_close != max(before_pivot) or len(before_pivot) == 0, \
+        "the mark must come from bars AFTER the lower low"

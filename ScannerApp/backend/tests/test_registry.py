@@ -1065,14 +1065,23 @@ def test_two_strengths_on_one_board_is_an_error_not_a_silent_choice():
 # do apply the stack.
 
 class _Reclaim:
-    """Only what `registry` reads off a Reclaim."""
+    """Only what `registry` reads off a Reclaim.
+
+    `breach_pct` and `ll_traded_above_open` default to values that PASS, so the
+    tests below stay about which state a scanner asks for and which level names
+    the row. The two conditions themselves are tested further down, and
+    `test_llcrc.py` tests that the real `Reclaim` computes them.
+    """
 
     def __init__(self, trigger=95.0, invalidation=90.0, *, armed=False,
-                 triggered_here=False):
+                 triggered_here=False, breach_pct=1.0,
+                 ll_traded_above_open=True):
         self.trigger_level = trigger
         self.invalidation_level = invalidation
         self.is_armed = armed
         self.triggered_here = triggered_here
+        self.breach_pct = breach_pct
+        self.ll_traded_above_open = ll_traded_above_open
 
 
 def _llcrc_view(reclaim, **kw):
@@ -1200,3 +1209,85 @@ def test_every_llcrc_state_is_one_the_adapter_knows():
     for s in SCANNERS:
         if s.llcrc:
             assert s.llcrc in llcrc_mod.STATES, s.id
+
+
+# --- the reclaim has to be a real one --------------------------------------- #
+#
+# Reported from the UI as "LL candle's high is not at all broken once". It had
+# been broken - PRESTIGE closed 1650.60 against a 1649.50 trigger on
+# 2026-12-21 - by 1.10 points, 0.067%, on a gap-down bar that opened AT its
+# high. The engine and the adapter were both faithful and `llr.py scan` agreed
+# with them; the list was admitting noise. See `Scanner.min_breach_pct`.
+
+# An ARMED scanner also asks that the close be BELOW the trigger - the trigger
+# close is exactly what has not happened yet - so an armed fixture needs a
+# trigger above the view's 100 close, while a triggered one needs it below.
+def _armed_reclaim(**kw):
+    return _Reclaim(trigger=105.0, armed=True, **kw)
+
+
+def _fired_reclaim(**kw):
+    return _Reclaim(trigger=95.0, triggered_here=True, **kw)
+
+
+@pytest.mark.parametrize("sid,make", [("h_bull_llcrc", _fired_reclaim),
+                                      ("h_bull_llcrc_armed", _armed_reclaim),
+                                      ("d_bull_llcrc", _fired_reclaim),
+                                      ("w_bull_llcrc_armed", _armed_reclaim)])
+def test_a_token_breach_does_not_count_as_a_reclaim(sid, make):
+    """0.067% is the real number that prompted this."""
+    assert evaluate(BY_ID[sid], _llcrc_view(make(breach_pct=0.067))) is None
+
+
+@pytest.mark.parametrize("sid,make", [("h_bull_llcrc", _fired_reclaim),
+                                      ("h_bull_llcrc_armed", _armed_reclaim)])
+def test_a_clear_breach_still_fires(sid, make):
+    assert evaluate(BY_ID[sid], _llcrc_view(make(breach_pct=1.5))) is not None
+
+
+def test_the_breach_threshold_is_inclusive_at_its_boundary():
+    """A breach exactly ON the threshold has cleared it. `<` rather than `<=`,
+    matching every other threshold in this registry."""
+    at = registry.MIN_BREACH_PCT
+    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+                    _llcrc_view(_armed_reclaim(breach_pct=at))) is not None
+    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+                    _llcrc_view(_armed_reclaim(breach_pct=at - 0.001))) is None
+
+
+def test_a_gap_open_lower_low_candle_is_refused():
+    """When a session gaps down, its first bar often opens at its high and sells
+    off - so the "high" being reclaimed is a price nothing traded through. 43%
+    of armed hourly setups mark a 09:15 bar and 13% have high == open."""
+    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+                    _llcrc_view(_armed_reclaim(breach_pct=2.0,
+                                       ll_traded_above_open=False))) is None
+
+
+def test_both_conditions_are_required_not_either():
+    """A wide breach does not excuse a gap-open candle, and a real candle does
+    not excuse a token breach."""
+    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+                    _llcrc_view(_armed_reclaim(breach_pct=5.0,
+                                       ll_traded_above_open=False))) is None
+    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+                    _llcrc_view(_armed_reclaim(breach_pct=0.05,
+                                       ll_traded_above_open=True))) is None
+
+
+def test_every_llcrc_scanner_carries_both_conditions():
+    """Asserted over the registry, because the four variants are generated from
+    one comprehension and a fifth added later must inherit the rule rather than
+    remember it."""
+    found = [s for s in SCANNERS if s.llcrc]
+    assert len(found) == 12, "three boards x four variants"
+    for s in found:
+        assert s.min_breach_pct == registry.MIN_BREACH_PCT, s.id
+        assert s.require_ll_upper_wick is True, s.id
+
+
+def test_a_scanner_that_does_not_ask_about_reclaims_is_unaffected():
+    """The two conditions live behind `scanner.llcrc`, so a full-stack scanner
+    on a view carrying a token reclaim is not refused by them."""
+    thin = _Reclaim(armed=True, breach_pct=0.0, ll_traded_above_open=False)
+    assert evaluate(BY_ID["h_bull_full"], _llcrc_view(thin)) is not None
