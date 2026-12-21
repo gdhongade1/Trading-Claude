@@ -301,7 +301,16 @@ function describe(p: ScannerPanel): string {
   if (p.below_cprs.length) parts.push(`below ${p.below_cprs.map(cprName).join(", ")} CPR`);
   if (p.short_of_cprs.length)
     parts.push(`short of the ${p.short_of_cprs.map(cprName).join(", ")} CPR`);
-  if (p.narrow_cpr) parts.push(`${cprName(p.narrow_cpr)} CPR width ≤ ${p.max_width_pct}%`);
+  if (p.narrow_cpr) {
+    parts.push(`${cprName(p.narrow_cpr)} CPR width ≤ ${p.max_width_pct}%`);
+    // Never omitted when set. A narrow CPR is (2/3)|close − range midpoint|, so
+    // on its own it says where the close landed and nothing about how wide the
+    // period was; without this clause the panel claims more than it checks.
+    if (p.max_range_rank < 1)
+      parts.push(
+        `and that ${cprName(p.narrow_cpr)}'s range in the narrowest ` +
+        `${Math.round(p.max_range_rank * 100)}% of its last 20`);
+  }
   if (p.squeeze_cpr)
     parts.push(`${cprName(p.squeeze_cpr)} CPR + SMAs within ${p.max_cluster_pct}%, price inside`);
   if (p.above_smas.length) parts.push(`above ${p.above_smas.join("/")} SMA`);

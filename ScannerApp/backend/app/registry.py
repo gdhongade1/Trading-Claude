@@ -97,11 +97,23 @@ class Scanner:
     # These ask about the LEVELS rather than about where price sits relative
     # to them, so they are checked separately and cannot produce a barrier.
 
-    # "Narrow CPR": the named interval's range is tighter than max_width_pct
-    # of its originating close. A narrow CPR says the previous period closed
-    # near the middle of its range, which is the shape that precedes a move.
+    # "Narrow CPR": the named interval's CPR is tighter than max_width_pct of
+    # its originating close AND its period's range ranks in the bottom
+    # max_range_rank of the last twenty.
+    #
+    # Both, because the width alone does not mean what it reads as. TC - BC is
+    # (2/3)|close - range midpoint|, so a CPR collapses to a point whenever the
+    # close finishes mid-range however wide the period was - which is why the
+    # labels below say "closed near the middle of its range" rather than
+    # "quiet". The rank is the condition that makes a "Coiled" heading true.
+    # See `levels.range_ranks` for the measurement, and note that CPR's own CLI
+    # reports a narrow CPR "selects calm stocks, not coiled ones".
+    #
+    # 1.0 on max_range_rank admits every range, which is what the old behaviour
+    # was; it is not a default any scanner should keep.
     narrow_cpr: str = ""
     max_width_pct: float = 0.0
+    max_range_rank: float = 1.0
 
     # "Tight picture" / squeeze: the named CPR's two edges and every SMA below
     # all sit within max_cluster_pct of the lowest of them, AND price is inside
@@ -482,17 +494,30 @@ def _short(interval: str) -> str:
 def _narrow(scanner: Scanner, view) -> tuple[float, float] | None:
     """(width_pct, the CPR's top edge), or None when it is not narrow enough.
 
-    Width comes from `Cpr.width_pct`, which is `(TC - BC) / close` — a
-    percentage, so one threshold means the same on a Rs 100 stock and a
-    Rs 25,000 one. Not recomputed here: the identity `TC - BC = 2|C - mid|/3`
-    is not obvious, and a second derivation of it would be a second chance to
-    get it wrong.
+    TWO conditions, and the second is not decoration. Width comes from
+    `Cpr.width_pct`, which is `(TC - BC) / close * 100` — a percentage, so one
+    threshold means the same on a Rs 100 stock and a Rs 25,000 one. Not
+    recomputed here: the identity `TC - BC = 2|C - mid|/3` is not obvious, and a
+    second derivation of it would be a second chance to get it wrong.
+
+    That identity is also why the width is not enough on its own. It says the
+    close landed near the middle of the period, which a wide period does as
+    readily as a tight one: BOSCHLTD's week of 14 Dec spanned 3.28% and its
+    three CPR levels came out identical to the paisa. So the period's range must
+    ALSO rank in the bottom `max_range_rank` of the last twenty - see
+    `levels.range_ranks`.
+
+    A missing rank is a refusal, not a pass: a symbol with under twenty
+    completed periods has nothing to be narrow relative to.
     """
     cpr = view.cpr(scanner.narrow_cpr)
     if cpr is None:
         return None
     width = cpr.width_pct
     if width > scanner.max_width_pct:
+        return None
+    rank = view.range_ranks.get(scanner.narrow_cpr)
+    if rank is None or rank > scanner.max_range_rank:
         return None
     return width, cpr.tc
 
@@ -737,6 +762,13 @@ G_FULL = "Full stack"
 G_BAND = "Band"
 G_UNDER = "Short of the monthly"
 G_COIL = "Coiled"
+
+# A period counts as tight when its range is narrower than four fifths of the
+# last twenty of its own kind - the bottom quintile. A rank rather than a
+# percentage because the median range is 2.77% daily, 6.43% weekly and 14.42%
+# monthly: no single number is "narrow" on all three, and the flat 0.15% width
+# cut had exactly that bug. See `levels.range_ranks`.
+NARROW_RANGE_RANK = 0.20
 G_DOW = "Dow reversal"
 
 SCANNERS: tuple[Scanner, ...] = (
@@ -812,8 +844,8 @@ SCANNERS: tuple[Scanner, ...] = (
     Scanner(
         id="h_narrow_weekly_cpr",
         timeframe=HOURLY, side=Side.NEUTRAL, group=G_COIL,
-        label="Narrow weekly CPR - last week closed near the middle of its range",
-        narrow_cpr=WEEKLY, max_width_pct=0.15),
+        label="Coiled weekly - a tight week that closed near its middle",
+        narrow_cpr=WEEKLY, max_width_pct=0.15, max_range_rank=NARROW_RANGE_RANK),
 
     Scanner(
         id="h_squeeze",
@@ -910,9 +942,9 @@ DAILY_SCANNERS: tuple[Scanner, ...] = (
     Scanner(
         id="d_narrow_monthly_cpr",
         timeframe=DAILY, side=Side.NEUTRAL, group=G_COIL,
-        label="Narrow monthly CPR - last month closed near the middle of its "
-              "range",
-        narrow_cpr=MONTHLY, max_width_pct=0.15),
+        label="Coiled monthly - a tight month that closed near its middle",
+        narrow_cpr=MONTHLY, max_width_pct=0.15,
+        max_range_rank=NARROW_RANGE_RANK),
 
     Scanner(
         id="d_squeeze",
@@ -1358,6 +1390,19 @@ def wants_llcrc(timeframe: str) -> bool:
     LL CRC scanner should not read the bars at all.
     """
     return any(s.llcrc for s in for_timeframe(timeframe))
+
+
+def ranked_intervals(timeframe: str) -> tuple[str, ...]:
+    """The CPR intervals whose RANGE this board needs ranked, or ().
+
+    Gated the way `swing_highs_for` and `wants_llcrc` are gated, and for the
+    same reason: ranking an interval walks twenty of its periods per symbol, and
+    exactly one interval is ever asked for per board - weekly on the hourly
+    board, monthly on the daily. The weekly board has no narrow-CPR scanner at
+    all, so ranking all three everywhere cost it 1.4s for a number nobody read.
+    """
+    return tuple(dict.fromkeys(s.narrow_cpr for s in for_timeframe(timeframe)
+                               if s.narrow_cpr))
 
 
 def wants_freshness(timeframe: str) -> bool:

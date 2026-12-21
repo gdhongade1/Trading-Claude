@@ -23,7 +23,7 @@ ScannerApp/
       settle.py     post-close refresh of the shared cache
       schedule.py   APScheduler, IST, market days only
       main.py       FastAPI assembly
-    tests/          365 fast + 11 parity
+    tests/          380 fast + 11 parity
   frontend/         Vite + React + TypeScript
 ```
 
@@ -292,7 +292,7 @@ grow an empty tab.
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 365, no network, frozen clock
+python3 -m pytest -q                 # 380, no network, frozen clock
 python3 -m pytest -m parity -q       # 11, against the real cache (~37s)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -514,11 +514,84 @@ the parquet — which matters, because reading bars is almost all of a scan's 26
 seconds. Two tests pin it: a decoy `1wk` entry at 999 that no correct reader
 returns, and a live daily bar at 150 that must reach the week's close and high.
 
+### A narrow CPR is not a narrow period, and that was a real defect
+
+**Reported from the UI: the panel was listing stocks whose CPR was wide.** It
+was not — every name on it had TC, BC and pivot near-identical, which is exactly
+what a narrow CPR means. The arithmetic was right. What was wrong was what the
+condition *selects*:
+
+```
+P  = (H + L + C)/3        BC = (H + L)/2        TC = 2P − BC
+TC − BC = |2C − H − L| / 3 = (2/3) × |close − range midpoint|
+```
+
+**A CPR pinches to a point whenever the close finishes mid-range — however wide
+the period was.** BOSCHLTD's week of 14 Dec spanned 3.28% and its three CPR
+levels came out identical to the paisa, because 2 × 57950 is exactly
+58900 + 57000. ANGELONE's week spanned 6.64% against a 6.43% weekly median and
+its CPR measured 200× narrower than median, purely because the close landed
+0.019% from the midpoint.
+
+So a panel headed **Coiled** was listing midpoint-closes, not consolidation.
+`CPR/cprscan/indicator.py:36` states the same identity, and its CLI prints the
+measurement behind it: over 47,892 Nifty 500 stock-days, next-period trendiness
+is flat (~0.44) across every width quintile and the next move is *smaller* after
+a narrow CPR — "it selects calm stocks, not coiled ones."
+
+#### The fix: both conditions, and the second is a rank
+
+The period's own range must also sit in the **bottom quintile of its last
+twenty** (`NARROW_RANGE_RANK = 0.20`, `levels.range_ranks`). A rank and not a
+percentage, because "narrow" has no absolute meaning across intervals — the
+median range is **2.77% daily, 6.43% weekly, 14.42% monthly**, and the flat
+0.15% width cut caught 17.5% of daily CPRs but only 3.4% of monthly ones. Ranked
+against the symbol's own recent periods it is scale-free in both directions. A
+symbol with under twenty completed periods is absent from the result and the
+scanner refuses, the same rule a missing average gets.
+
+Measured at one instant across 497 symbols:
+
+| panel | before | after |
+|---|---|---|
+| `h_narrow_weekly_cpr` | 45 | **16** |
+| `d_narrow_monthly_cpr` | 13 | **3** |
+
+Hand-checked at the boundary:
+
+| symbol | verdict | week range | rank | CPR width |
+|---|---|---|---|---|
+| CESC | kept | 2.29% | 0.00 | 0.0588% |
+| LENSKART | kept | 3.27% | 0.05 | 0.0070% |
+| PAGEIND | dropped | 3.69% | 0.21 | 0.0424% |
+| ANGELONE | dropped | 6.64% | 0.37 | 0.0731% |
+| TCS | dropped | 7.08% | 0.68 | 0.0667% |
+
+CESC was the narrowest week of its last twenty; TCS's CPR was hairline on a 7%
+week. PAGEIND at 0.21 is one step the wrong side of the cut, which is what a
+quintile boundary looks like.
+
+#### Cost, and why only one interval is ranked
+
+Ranking walks twenty periods per symbol per interval.
+`registry.ranked_intervals` returns only the interval a scanner on that board
+actually names — weekly on the hourly board, monthly on the daily, **nothing on
+the weekly board**, which has no narrow-CPR scanner at all. Ranking all three
+everywhere cost the weekly board 1.4s for a number nobody read. The
+prior-session view is not ranked either: freshness re-tests price-vs-level
+conditions only, and a narrow-CPR scanner is structural so it is never dated.
+Net **+0.6s hourly, +0.5s daily, zero weekly**.
+
+The squeeze scanners are left alone. They measure the spread across the CPR
+edges *and* the averages and require price inside the band, so the CPR's width is
+one term of five rather than the whole condition.
+
 ### Narrow CPR is listed once per interval, not once per board
 
-A CPR's width is a property of the period that produced it and has nothing to do
-with which bars you compare against it — so an hourly and a daily scanner on the
-same interval would return byte-identical lists under two names. The requested
+A CPR's width and its period's range rank are both properties of the period that
+produced it, and have nothing to do with which bars you compare against them — so
+an hourly and a daily scanner on the same interval would return byte-identical
+lists under two names. The requested
 list pairs them the same way: narrow **weekly** on the hourly board, narrow
 **monthly** on the daily.
 

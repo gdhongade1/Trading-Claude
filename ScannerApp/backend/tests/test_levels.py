@@ -12,7 +12,12 @@ from datetime import date, datetime, time, timedelta
 import pytest
 from conftest import FakeBar
 
-from app.levels import confirmed_swing_highs, swing_highs_for
+from app.levels import (
+    RANGE_LOOKBACK,
+    confirmed_swing_highs,
+    range_ranks,
+    swing_highs_for,
+)
 from app.session import IST
 
 # Bars are stamped an hour apart rather than a day, so the timestamps are
@@ -152,3 +157,102 @@ def test_this_agrees_with_the_backtest_twin(monkeypatch):
     theirs = backtest_version(bars, strength=3)
 
     assert [mine[b.ts] for b in bars] == theirs
+
+
+# =========================================================================== #
+# Ranking a period's RANGE, which is the half of "narrow" the CPR width misses.
+#
+# TC - BC = (2/3)|close - range midpoint|, so a CPR pinches to a point whenever
+# the close finishes mid-range however wide the period was. The width alone put
+# ordinary weeks on a panel headed "Coiled"; the rank is what makes that
+# heading true. See `levels.range_ranks`.
+# =========================================================================== #
+
+def _daily(ranges: list[float], close: float = 100.0) -> list:
+    """One bar per trading day, each with the given high-low range.
+
+    Centred on `close` so every bar's CPR is maximally narrow - these fixtures
+    are about the RANGE, and a width that varied too would not isolate it.
+    """
+    out, day = [], date(2026, 1, 1)
+    for r in ranges:
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+        out.append(FakeBar(ts=datetime.combine(day, time(15, 30), tzinfo=IST),
+                           open=close, high=close + r / 2, low=close - r / 2,
+                           close=close, volume=1_000))
+        day += timedelta(days=1)
+    return out
+
+
+class _OneInterval:
+    """A cache that answers only for `1d`, so a test can speak about one."""
+
+    def __init__(self, bars):
+        self.bars = bars
+
+    def read(self, symbol, interval):
+        return self.bars if interval == "1d" else []
+
+
+def _rank(ranges: list[float]) -> float | None:
+    """The rank of the LAST period in `ranges`.
+
+    Asked as of that period's own session. For a DAILY series `last_completed`
+    returns the day itself - a day is over once it has closed - so the period
+    under test is the last bar, not the one before it.
+    """
+    bars = _daily(ranges)
+    return range_ranks(_OneInterval(bars), "TEST", bars[-1].session,
+                       lookback=RANGE_LOOKBACK).get("1d")
+
+
+def test_the_narrowest_period_of_the_window_ranks_zero():
+    assert _rank([5.0] * (RANGE_LOOKBACK - 1) + [1.0]) == 0.0
+
+
+def test_the_widest_period_of_the_window_ranks_one():
+    assert _rank([1.0] * (RANGE_LOOKBACK - 1) + [9.0]) == 1.0
+
+
+def test_the_rank_is_the_fraction_of_the_window_that_was_narrower():
+    """Four of nineteen narrower -> 4/19. A fraction rather than a percentage
+    of close, because "narrow" has no absolute meaning across intervals: the
+    median range is 2.77% daily, 6.43% weekly and 14.42% monthly."""
+    ranges = [1.0, 2.0, 3.0, 4.0] + [9.0] * (RANGE_LOOKBACK - 5) + [5.0]
+    assert _rank(ranges) == pytest.approx(4 / (RANGE_LOOKBACK - 1))
+
+
+def test_a_wide_period_is_ranked_wide_however_narrow_its_cpr_is():
+    """The whole point. Every bar in this fixture closes dead centre, so every
+    CPR is as narrow as arithmetic allows - and the last period is still the
+    widest of its twenty."""
+    bars = _daily([1.0] * (RANGE_LOOKBACK - 1) + [20.0])
+    from cprscan.indicator import cpr_from
+    assert cpr_from(bars[-1]).width_pct == pytest.approx(0.0), \
+        "a mid-range close really does collapse the CPR"
+    assert _rank([1.0] * (RANGE_LOOKBACK - 1) + [20.0]) == 1.0
+
+
+def test_a_symbol_with_too_little_history_is_absent_rather_than_narrow():
+    """Fewer than `lookback` completed periods means there is nothing to be
+    narrow relative to, and `_narrow` reads an absent interval as a refusal."""
+    assert _rank([2.0] * (RANGE_LOOKBACK - 2)) is None
+
+
+def test_the_window_ends_at_the_period_in_force_not_at_the_newest_bar():
+    """Ranked against the twenty up to and including the period being judged.
+    Letting later bars into the window would rank a past period against its own
+    future, which is the lookahead every other walk here is written to avoid."""
+    # Nineteen quiet periods, then a wide one, then a very wide one. Judged as
+    # of the wide period the window stops there, so the very wide period that
+    # follows cannot make it look narrow.
+    bars = _daily([1.0] * (RANGE_LOOKBACK - 1) + [5.0, 99.0])
+    judged = bars[-2]
+    rank = range_ranks(_OneInterval(bars), "TEST", judged.session,
+                       lookback=RANGE_LOOKBACK).get("1d")
+    assert rank == 1.0
+
+
+def test_an_interval_with_no_bars_is_absent_rather_than_raising():
+    assert range_ranks(_OneInterval([]), "TEST", date(2026, 1, 30)) == {}

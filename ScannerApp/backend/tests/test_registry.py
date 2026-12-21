@@ -239,8 +239,13 @@ def test_the_width_fixtures_are_where_the_tests_assume():
     assert WIDE_CPR.width_pct > 1.0, WIDE_CPR.width_pct
 
 
-def _narrow_view(cpr, close=100.0) -> SymbolView:
-    return _view(close=close, cprs={DAILY: cpr, WEEKLY: cpr, MONTHLY: cpr})
+# Two conditions now, so the fixture carries a range rank too. 0.0 is "the
+# narrowest of its last twenty periods", which passes any threshold - the width
+# tests below are about the width, and the rank gets its own tests.
+def _narrow_view(cpr, close=100.0, rank=0.0) -> SymbolView:
+    view = _view(close=close, cprs={DAILY: cpr, WEEKLY: cpr, MONTHLY: cpr})
+    return replace(view, range_ranks={DAILY: rank, WEEKLY: rank,
+                                      MONTHLY: rank})
 
 
 def test_a_narrow_cpr_fires_and_reports_its_width():
@@ -271,9 +276,91 @@ def test_a_missing_cpr_refuses_rather_than_counting_as_narrow():
 
 
 def test_each_narrow_scanner_reads_its_own_interval():
-    view = _view(cprs={DAILY: WIDE_CPR, WEEKLY: TIGHT_CPR, MONTHLY: WIDE_CPR})
+    view = replace(
+        _view(cprs={DAILY: WIDE_CPR, WEEKLY: TIGHT_CPR, MONTHLY: WIDE_CPR}),
+        range_ranks={DAILY: 0.0, WEEKLY: 0.0, MONTHLY: 0.0})
     assert evaluate(BY_ID["h_narrow_weekly_cpr"], view) is not None
     assert evaluate(BY_ID["d_narrow_monthly_cpr"], view) is None
+
+
+# --- the range condition, which is what makes "Coiled" true ----------------- #
+#
+# A CPR's width is (2/3)|close - range midpoint|, so it pinches to a point
+# whenever the close finishes mid-range HOWEVER WIDE the period was. Found in
+# production: every name on the panel had TC, BC and pivot near-identical while
+# the periods behind them were ordinary - ANGELONE's week spanned 6.18% against
+# a 6.43% median and its CPR came out 200x narrower than median. The panel sat
+# under a "Coiled" heading and listed midpoint-closes.
+
+def test_a_tight_cpr_on_a_wide_period_does_not_fire():
+    """The defect, in one test. The CPR is as narrow as the fixture can make
+    it; the period it came from was wider than four fifths of the last twenty,
+    so it is not coiled and must not be listed."""
+    assert evaluate(BY_ID["h_narrow_weekly_cpr"],
+                    _narrow_view(TIGHT_CPR, rank=0.9)) is None
+
+
+def test_a_tight_cpr_on_a_tight_period_still_fires():
+    """Both conditions, not either. The rank cut is the bottom quintile."""
+    assert evaluate(BY_ID["h_narrow_weekly_cpr"],
+                    _narrow_view(TIGHT_CPR, rank=0.15)) is not None
+
+
+def test_the_rank_cut_is_inclusive_at_its_boundary():
+    """A rank exactly ON the threshold is in the bottom quintile, not outside
+    it. `>` rather than `>=`, matching every other threshold here."""
+    at = registry.NARROW_RANGE_RANK
+    assert evaluate(BY_ID["h_narrow_weekly_cpr"],
+                    _narrow_view(TIGHT_CPR, rank=at)) is not None
+    assert evaluate(BY_ID["h_narrow_weekly_cpr"],
+                    _narrow_view(TIGHT_CPR, rank=at + 0.01)) is None
+
+
+def test_a_tight_period_with_a_wide_cpr_does_not_fire_either():
+    """The converse: a genuinely quiet period whose close finished at one
+    extreme. Quiet, but it did not close near its middle, so the CPR is wide and
+    this is not the shape the scanner names."""
+    assert evaluate(BY_ID["h_narrow_weekly_cpr"],
+                    _narrow_view(WIDE_CPR, rank=0.0)) is None
+
+
+def test_a_missing_rank_refuses_rather_than_counting_as_narrow():
+    """Under twenty completed periods means there is nothing to be narrow
+    relative to. Same rule a missing average gets - unknowable is a refusal."""
+    view = _narrow_view(TIGHT_CPR)
+    assert evaluate(BY_ID["h_narrow_weekly_cpr"],
+                    replace(view, range_ranks={})) is None
+
+
+def test_only_the_interval_a_scanner_names_is_ranked():
+    """Ranking walks twenty periods per symbol, so a board pays only for the
+    interval it asks about - weekly on the hourly board, monthly on the daily,
+    and nothing at all on the weekly board, which has no narrow-CPR scanner.
+    Measured: ranking all three everywhere cost the weekly board 1.4s for a
+    number nobody read."""
+    assert registry.ranked_intervals(HOURLY) == (WEEKLY,)
+    assert registry.ranked_intervals(DAILY) == (MONTHLY,)
+    assert registry.ranked_intervals(WEEKLY) == ()
+    assert registry.ranked_intervals("forex") == ()
+
+
+def test_the_ranked_intervals_are_exactly_what_the_scanners_name():
+    """Derived from the registry, not listed beside it. A narrow-CPR scanner
+    added on a new interval must start being ranked without anyone remembering
+    to widen a tuple."""
+    for tf in (HOURLY, DAILY, WEEKLY, "forex"):
+        named = {s.narrow_cpr for s in for_timeframe(tf) if s.narrow_cpr}
+        assert set(registry.ranked_intervals(tf)) == named, tf
+
+
+def test_both_narrow_scanners_carry_a_range_cut():
+    """Asserted over the registry rather than per id: a narrow-CPR scanner
+    added later with the default 1.0 would silently restore the old behaviour,
+    and 1.0 admits every range."""
+    narrow = [s for s in SCANNERS if s.narrow_cpr]
+    assert narrow, "the registry has narrow-CPR scanners to check"
+    for s in narrow:
+        assert 0.0 < s.max_range_rank < 1.0, s.id
 
 
 # --- the squeeze ------------------------------------------------------------ #

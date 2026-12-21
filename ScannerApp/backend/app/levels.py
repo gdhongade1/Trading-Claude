@@ -78,6 +78,10 @@ class SymbolView:
     # What LLReclaim's engine knew about the lower-low reclaim at this bar's
     # close. None when no setup is live - see llcrc.py.
     reclaim: object | None = None
+    # interval -> how that CPR's own period ranks for RANGE against the twenty
+    # before it, 0.0 narrowest. A CPR's width says where the close landed, not
+    # how wide the period was; this is the other half. See `range_ranks`.
+    range_ranks: dict[str, float] = field(default_factory=dict)
     # The view at the CLOSE of the PREVIOUS session of this timeframe, built
     # with its OWN averages and its OWN CPRs. This is what dates a breakout;
     # see `prior_session_view` for why it is a session and a whole view rather
@@ -105,6 +109,28 @@ def rolling_sma(bars: list, period: int) -> float | None:
     return sum(b.close for b in bars[-period:]) / period
 
 
+# How many completed periods a range is ranked against - see `range_ranks`.
+# Twenty weeks or twenty months: long enough that one quiet stretch does not
+# get to define "normal" for a symbol, short enough to still describe the
+# regime it is in now rather than the one it was in years ago.
+RANGE_LOOKBACK = 20
+
+
+def _period_in_force(bars: list, interval: str, as_of) -> int | None:
+    """Index in `bars` of the period whose CPR governs `as_of`, or None.
+
+    One definition, shared by `cprs_in_force` and `range_ranks`, because those
+    two must describe the SAME period. Computing "which period is in force"
+    twice is how a width and a range end up measured off different bars.
+    """
+    bar = last_completed(bars, interval, as_of, include_current_period=False)
+    if bar is None:
+        return None
+    # `last_completed` returns a bar FROM `bars`, so this is a lookup rather
+    # than a search for an equal value.
+    return next((k for k, b in enumerate(bars) if b.ts == bar.ts), None)
+
+
 def cprs_in_force(cache, symbol: str, as_of) -> dict[str, Cpr]:
     """interval -> the CPR a trader could have had on `as_of`.
 
@@ -117,10 +143,70 @@ def cprs_in_force(cache, symbol: str, as_of) -> dict[str, Cpr]:
         bars = cache.read(symbol, interval)
         if not bars:
             continue
-        bar = last_completed(bars, interval, as_of,
-                             include_current_period=False)
-        if bar is not None:
-            out[interval] = cpr_from(bar)
+        i = _period_in_force(bars, interval, as_of)
+        if i is not None:
+            out[interval] = cpr_from(bars[i])
+    return out
+
+
+def range_ranks(cache, symbol: str, as_of,
+                intervals: tuple[str, ...] = CPR_INTERVALS,
+                lookback: int = RANGE_LOOKBACK) -> dict[str, float]:
+    """interval -> where the in-force period's RANGE sits among recent ones.
+
+    0.0 means it was the narrowest period in the window and 1.0 the widest;
+    0.2 means a fifth of them were narrower than it.
+
+    ### Why this exists at all
+
+    A CPR's width is not its period's width. The identity is
+
+        TC - BC = |2C - H - L| / 3 = (2/3) x |close - range midpoint|
+
+    so the CPR pinches to a point whenever the close lands mid-range, **however
+    wide the period was**. Measured on the real cache: ANGELONE's week spanned
+    6.18% - the median weekly range is 6.43% - and its CPR came out 200x
+    narrower than the median, purely because the close finished 0.019% from the
+    midpoint. `CPR/cprscan/indicator.py:36` states the same identity, and its
+    CLI prints the measurement behind it: over 47,892 stock-days next-period
+    trendiness is flat across every width quintile, so a narrow CPR "selects
+    calm stocks, not coiled ones".
+
+    A narrow-CPR panel sitting under a "Coiled" heading therefore promised
+    consolidation and delivered midpoint-closes. Ranking the range alongside the
+    width is what makes the two agree.
+
+    ### Why a rank and not a percentage
+
+    Because "narrow" has no absolute meaning across intervals or symbols. The
+    median range is 2.77% daily, 6.43% weekly and 14.42% monthly, so one
+    threshold cannot serve all three - the flat 0.15% width cut had exactly that
+    bug, catching 17.5% of daily CPRs but only 3.4% of monthly ones. A rank
+    against the symbol's own recent periods is scale-free in both directions.
+
+    An interval with fewer than `lookback` completed periods is absent from the
+    result, and a scanner asking about it refuses - the same rule a missing
+    average gets.
+
+    `intervals` is a gate, like the one on `swing_highs_for`. Only one interval
+    is ever ranked per board - weekly on the hourly board, monthly on the daily
+    - and the weekly board has no narrow-CPR scanner at all, so ranking all
+    three everywhere cost 1.4s there for a number nobody read.
+    """
+    out: dict[str, float] = {}
+    for interval in intervals:
+        bars = cache.read(symbol, interval)
+        if not bars:
+            continue
+        i = _period_in_force(bars, interval, as_of)
+        if i is None or i + 1 < lookback:
+            continue
+        window = bars[i + 1 - lookback:i + 1]
+        # `Cpr.range_pct` rather than a second copy of (H - L) / C: one
+        # definition of "how wide was that period", shared with the CLI.
+        mine = cpr_from(bars[i]).range_pct
+        narrower = sum(1 for b in window if cpr_from(b).range_pct < mine)
+        out[interval] = narrower / (len(window) - 1)
     return out
 
 
@@ -219,6 +305,7 @@ def build(symbol: str, cache, timeframe: str, now, *,
           swing_highs: dict | None = None,
           reclaims: dict | None = None,
           with_prior_session: bool = False,
+          rank_intervals: tuple[str, ...] = (),
           market: Market = NSE) -> SymbolView | None:
     """Everything one scanner needs, or None when the symbol cannot be tested.
 
@@ -238,7 +325,7 @@ def build(symbol: str, cache, timeframe: str, now, *,
     i = next(k for k, b in enumerate(bars) if b.ts == bar.ts)
 
     view = at_index(symbol, cache, bars, i, sma_periods=sma_periods,
-                    choice=choice)
+                    choice=choice, rank_intervals=rank_intervals)
     armed = {side: level for side, by_session in (dow or {}).items()
              if (level := by_session.get(bar.session)) is not None}
 
@@ -249,6 +336,10 @@ def build(symbol: str, cache, timeframe: str, now, *,
         # IT - never each other's.
         swing_high=(swing_highs or {}).get(bar.ts),
         reclaim=(reclaims or {}).get(bar.ts),
+        # No `rank_intervals`: freshness re-tests the price-vs-level
+        # conditions only, and a narrow-CPR scanner is structural, so it is
+        # never dated and never reads the prior view's ranks. Ranking it
+        # anyway doubled the walk for a number nobody looks at.
         prior_session=(prior_session_view(symbol, cache, bars, i,
                                           sma_periods=sma_periods,
                                           choice=choice)
@@ -257,7 +348,8 @@ def build(symbol: str, cache, timeframe: str, now, *,
 
 
 def at_index(symbol: str, cache, bars: list, i: int, *,
-             sma_periods: tuple[int, ...], choice) -> SymbolView:
+             sma_periods: tuple[int, ...], choice,
+             rank_intervals: tuple[str, ...] = ()) -> SymbolView:
     """The view as of bar `i`, with bar `i`'s OWN averages and CPRs.
 
     Separated from `build` so freshness can point it at a past bar. Everything
@@ -270,13 +362,16 @@ def at_index(symbol: str, cache, bars: list, i: int, *,
             if (v := rolling_sma(upto, p)) is not None}
     return SymbolView(symbol=symbol, bar=bar, choice=choice,
                       cprs=cprs_in_force(cache, symbol, bar.session),
+                      range_ranks=range_ranks(cache, symbol, bar.session,
+                                              rank_intervals),
                       smas=smas,
                       prev_close=upto[-2].close if len(upto) > 1 else None)
 
 
 def prior_session_view(symbol: str, cache, bars: list, i: int, *,
-                       sma_periods: tuple[int, ...],
-                       choice) -> SymbolView | None:
+                       sma_periods: tuple[int, ...], choice,
+                       rank_intervals: tuple[str, ...] = ()
+                       ) -> SymbolView | None:
     """The view at the CLOSE of the session before bar `i`'s, or None.
 
     ### Why the session, and not simply the previous bar
@@ -308,5 +403,6 @@ def prior_session_view(symbol: str, cache, bars: list, i: int, *,
     for k in range(i - 1, -1, -1):
         if bars[k].session < session:
             return at_index(symbol, cache, bars, k,
-                            sma_periods=sma_periods, choice=choice)
+                            sma_periods=sma_periods, choice=choice,
+                            rank_intervals=rank_intervals)
     return None

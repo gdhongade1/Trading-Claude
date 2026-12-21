@@ -203,7 +203,8 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                  dow_sides: tuple[str, ...] = (),
                  swing_strength: int | None = None,
                  want_llcrc: bool = False,
-                 want_prior: bool = False) -> None:
+                 want_prior: bool = False,
+                 rank_intervals: tuple[str, ...] = ()) -> None:
     """Build one view per mode and test every scanner against its own mode.
 
     Two scanners differing only in mode (`h_bull_full` and `h_bull_full_atc`)
@@ -224,6 +225,7 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                            sma_periods=periods, forming=mode.forming, dow=dow,
                            swing_highs=swings, reclaims=reclaims,
                            with_prior_session=want_prior,
+                           rank_intervals=rank_intervals,
                            market=board.market)
         for mode in modes
     }
@@ -397,10 +399,14 @@ def run(board, cache, symbols: list[str], now: datetime, *,
     # hourly board and +0.3s on the daily, across 497 symbols.
     scanners, want_prior = _dating(board.id, scanners, fresh_sessions)
 
+    # Only the interval a narrow-CPR scanner names, if any - see
+    # `registry.ranked_intervals`.
+    rank_intervals = registry.ranked_intervals(board.id)
+
     for symbol in symbols:
         _scan_symbol(out, symbol, reader, scanners, modes, board, now,
                      periods, dow_sides, swing_strength, want_llcrc,
-                     want_prior)
+                     want_prior, rank_intervals)
 
     _warn_about_the_universe(out, len(symbols), periods)
 
