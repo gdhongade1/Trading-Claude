@@ -172,9 +172,9 @@ def range_ranks(cache, symbol: str, as_of,
     trendiness is flat across every width quintile, so a narrow CPR "selects
     calm stocks, not coiled ones".
 
-    A narrow-CPR panel sitting under a "Coiled" heading therefore promised
-    consolidation and delivered midpoint-closes. Ranking the range alongside the
-    width is what makes the two agree.
+    So the narrow CPR panel promised consolidation and delivered
+    midpoint-closes. Ranking the range alongside the width is what makes the
+    name true.
 
     ### Why a rank and not a percentage
 

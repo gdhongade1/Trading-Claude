@@ -194,10 +194,11 @@ def test_the_bearish_side_is_dated_the_same_way():
 
 @pytest.mark.parametrize("sid", ["h_squeeze", "d_squeeze", "w_squeeze",
                                  "h_narrow_weekly_cpr", "d_narrow_monthly_cpr"])
-def test_the_coil_scanners_are_not_dated(sid):
-    """A squeeze is a state, not a crossing. `swing.py:604` reaches the same
-    conclusion about the same question. "The CPR narrowed today" would be a
-    different and much rarer list than the one that was asked for."""
+def test_the_narrow_cpr_and_squeeze_scanners_are_not_dated(sid):
+    """A narrow CPR is a state, not a crossing, and so is a squeeze.
+    `swing.py:604` reaches the same conclusion about the same question. "The CPR
+    narrowed today" would be a different and much rarer list than the one that
+    was asked for."""
     assert BY_ID[sid].fresh_sessions < 0
 
 
@@ -238,14 +239,15 @@ def test_every_scanner_is_either_dated_or_deliberately_not():
 def test_every_board_asks_for_the_prior_session(timeframe):
     """What gates the cost in `runner.run`. Every board carries at least one
     dated scanner, so in practice the view is always built - but the gate stays,
-    because a board of coils and reclaims only should not pay for it."""
+    because a board of narrow CPR and reclaim panels only should not pay for
+    it."""
     assert wants_freshness(timeframe) is True
 
 
 def test_a_board_of_undated_scanners_alone_would_not_pay_for_it():
     """The gate is real rather than vestigial."""
     from app import registry
-    coils = tuple(s for s in SCANNERS if s.is_structural)
+    structural = tuple(s for s in SCANNERS if s.is_structural)
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(registry, "for_timeframe", lambda tf: coils)
+        m.setattr(registry, "for_timeframe", lambda tf: structural)
         assert registry.wants_freshness(HOURLY) is False

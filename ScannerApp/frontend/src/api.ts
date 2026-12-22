@@ -35,8 +35,8 @@ export interface ScannerPanel {
   narrow_cpr: string;
   max_width_pct: number;
   /** How wide the CPR's own period may rank among the last twenty of its kind,
-   *  0 = narrowest. A narrow CPR alone only says the close landed mid-range,
-   *  so this is what makes the Coiled panel mean consolidation. 1 = no limit. */
+   *  0 = narrowest. The width alone only says the close landed mid-range, so
+   *  this is what makes a narrow CPR panel mean a tight PERIOD. 1 = no limit. */
   max_range_rank: number;
   squeeze_cpr: string;
   max_cluster_pct: number;

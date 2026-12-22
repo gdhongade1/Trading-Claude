@@ -6,9 +6,9 @@
  * Side by side they competed for the same screen and neither fitted: twelve
  * panels of up to fifty rows each. In practice you are looking for longs or
  * for shorts, not both at once, so the choice belongs in the navigation. The
- * coil panels get a third tab because they are neither - a narrow range is
- * narrow whichever way you mean to trade it, and listing them under both sides
- * double-counted the names.
+ * narrow CPR and squeeze panels get a third tab because they are neither - a
+ * narrow CPR is narrow whichever way you mean to trade it, and listing them
+ * under both sides double-counted the names.
  *
  * ### The bar banner is not decoration
  *
@@ -35,16 +35,32 @@ import { fetchBoard, runNow } from "./api";
 // wrong half the time - the board states its own bar below the tabs.
 const TIMEFRAMES: Timeframe[] = ["hourly", "daily", "weekly", "forex"];
 
-// The order the side tabs appear in. "neutral" is the coil panels, and its tab
-// is hidden on a board that has none - the forex board carries two scanners and
-// neither of them is a coil, so it must not grow an empty tab.
+// The order the side tabs appear in. "neutral" holds the direction-free panels
+// - narrow CPR and squeeze - and its tab is hidden on a board that has none:
+// the forex board carries two scanners and neither is one of these, so it must
+// not grow an empty tab.
 type Side = "bullish" | "bearish" | "neutral";
 const SIDES: Side[] = ["bullish", "bearish", "neutral"];
 const SIDE_LABELS: Record<Side, string> = {
   bullish: "Bullish",
   bearish: "Bearish",
-  neutral: "Coiled",
+  neutral: "Narrow CPR",
 };
+
+/**
+ * The third tab names what is actually under it.
+ *
+ * A fixed "Narrow CPR" would overclaim on the weekly board, which carries a
+ * squeeze and no narrow CPR panel — the same class of mislabelling the narrow
+ * CPR fix was about, and not worth reintroducing in the navigation.
+ */
+function sideLabel(side: Side, panels: ScannerPanel[]): string {
+  if (side !== "neutral") return SIDE_LABELS[side];
+  const narrow = panels.some((p) => p.narrow_cpr);
+  const squeeze = panels.some((p) => p.squeeze_cpr);
+  if (narrow && squeeze) return "Narrow CPR & squeeze";
+  return narrow || !squeeze ? "Narrow CPR" : "Squeeze";
+}
 
 // Scheduled ticks are five minutes apart at the closest, so polling once a
 // minute is plenty to pick one up without hammering a scan that takes 30s.
@@ -142,7 +158,7 @@ export default function App() {
               className={`tab side-${s}${s === shown ? " on" : ""}`}
               onClick={() => setSide(s)}
             >
-              {SIDE_LABELS[s]}
+              {sideLabel(s, bySide(s))}
               <span className="tally">
                 {bySide(s).reduce((n, p) => n + p.hits.length, 0)}
               </span>

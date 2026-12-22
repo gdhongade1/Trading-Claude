@@ -164,8 +164,8 @@ def test_this_agrees_with_the_backtest_twin(monkeypatch):
 #
 # TC - BC = (2/3)|close - range midpoint|, so a CPR pinches to a point whenever
 # the close finishes mid-range however wide the period was. The width alone put
-# ordinary weeks on a panel headed "Coiled"; the rank is what makes that
-# heading true. See `levels.range_ranks`.
+# ordinary weeks on the narrow CPR panel; the rank is what makes that name
+# true. See `levels.range_ranks`.
 # =========================================================================== #
 
 def _daily(ranges: list[float], close: float = 100.0) -> list:

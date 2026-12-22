@@ -277,16 +277,22 @@ you are looking at a chart. Rows are no longer clickable.
 
 ### The board is tabs, not columns
 
-Four timeframe tabs, then **Bullish / Bearish / Coiled** under them, each
+Four timeframe tabs, then **Bullish / Bearish / Narrow CPR** under them, each
 carrying its total row count so the unchosen tabs still say whether there is
 anything behind them. Side by side the two directions competed for the same
 screen and neither fitted — twelve panels of up to fifty rows. In practice you
 are looking for longs or for shorts, not both at once, so the choice belongs in
 the navigation.
 
-The Coiled tab holds the direction-free panels and is **hidden on a board that
-has none**, so the forex board — two scanners, neither of them a coil — does not
-grow an empty tab.
+The third tab holds the direction-free panels and is **hidden on a board that
+has none**, so the forex board — two scanners, neither of them direction-free —
+does not grow an empty tab.
+
+Its label names what is actually under it, because the narrow CPR and squeeze
+panels do not appear on every board: **Narrow CPR**, **Squeeze**, or **Narrow
+CPR & squeeze**. The weekly board carries a squeeze and no narrow CPR panel, so
+a fixed heading there would overclaim — the same mislabelling the narrow CPR fix
+below was about, and not worth reintroducing in the navigation.
 
 ## Verification
 
@@ -533,7 +539,7 @@ levels came out identical to the paisa, because 2 × 57950 is exactly
 its CPR measured 200× narrower than median, purely because the close landed
 0.019% from the midpoint.
 
-So a panel headed **Coiled** was listing midpoint-closes, not consolidation.
+So the **narrow CPR** panel was listing midpoint-closes, not consolidation.
 `CPR/cprscan/indicator.py:36` states the same identity, and its CLI prints the
 measurement behind it: over 47,892 Nifty 500 stock-days, next-period trendiness
 is flat (~0.44) across every width quintile and the next move is *smaller* after
@@ -616,7 +622,7 @@ produce a barrier. They report the measurement instead — and because
 
 ```
 clear by  % past the binding level   smallest = just crossed, stop still close
-width     the CPR's range            smallest = tightest coil
+width     TC to BC, % of close       smallest = closed nearest its midpoint
 spread    the level cluster's span   smallest = most compressed
 room to   a level still ahead        smallest = nearest target
 ```

@@ -286,9 +286,10 @@ def _scanner_dict(s: registry.Scanner) -> dict:
             "short_of_cprs": list(s.short_of_cprs),
             "above_smas": list(s.above_smas), "below_smas": list(s.below_smas),
             "narrow_cpr": s.narrow_cpr, "max_width_pct": s.max_width_pct,
-            # The condition that makes "Coiled" true - a narrow CPR on its own
-            # only says the close landed mid-range. The panel has to say so, or
-            # a reader cannot tell why a hairline-CPR name is absent.
+            # What makes a narrow CPR panel mean a tight PERIOD - the width on
+            # its own only says the close landed mid-range. The panel has to
+            # say so, or a reader cannot tell why a hairline-CPR name is
+            # absent.
             "max_range_rank": s.max_range_rank,
             "squeeze_cpr": s.squeeze_cpr,
             "max_cluster_pct": s.max_cluster_pct,

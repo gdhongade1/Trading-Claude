@@ -105,7 +105,8 @@ class Scanner:
     # (2/3)|close - range midpoint|, so a CPR collapses to a point whenever the
     # close finishes mid-range however wide the period was - which is why the
     # labels below say "closed near the middle of its range" rather than
-    # "quiet". The rank is the condition that makes a "Coiled" heading true.
+    # "quiet". The rank is what makes the narrow CPR panel mean a tight
+    # PERIOD rather than a close that happened to land mid-range.
     # See `levels.range_ranks` for the measurement, and note that CPR's own CLI
     # reports a narrow CPR "selects calm stocks, not coiled ones".
     #
@@ -257,7 +258,10 @@ class Hit:
     #
     #   clear by  - % past the binding level. Smallest = just crossed, stop
     #               still close behind, move still ahead.
-    #   width     - the CPR's range as % of close. Smallest = tightest coil.
+    #   width     - TC to BC as % of close. Smallest = the close finished
+    #               nearest the middle of its period's range. NOT "tightest
+    #               coil": the range rank is the condition that says that, and
+    #               a narrow CPR panel now requires both.
     #   spread    - the level cluster's span. Smallest = most compressed.
     distance_pct: float
     metric_name: str = "clear by"
@@ -800,7 +804,12 @@ STACK = (20, 50, 200)
 G_FULL = "Full stack"
 G_BAND = "Band"
 G_UNDER = "Short of the monthly"
-G_COIL = "Coiled"
+# Two groups, not one. These shared a heading until the narrow CPR fix showed
+# why that was the problem: a CPR's width says where the close landed, and a
+# squeeze measures a cluster of five levels. Naming them separately keeps each
+# panel's heading to what it actually tests.
+G_NARROW_CPR = "Narrow CPR"
+G_SQUEEZE = "Squeeze"
 
 # A period counts as tight when its range is narrower than four fifths of the
 # last twenty of its own kind - the bottom quintile. A rank rather than a
@@ -879,16 +888,16 @@ SCANNERS: tuple[Scanner, ...] = (
         below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
         below_smas=STACK),
 
-    # --- 4. coiled: direction-free, listed once --------------------------- #
+    # --- 4. narrow CPR and squeeze: direction-free, listed once ---------- #
     Scanner(
         id="h_narrow_weekly_cpr",
-        timeframe=HOURLY, side=Side.NEUTRAL, group=G_COIL,
-        label="Coiled weekly - a tight week that closed near its middle",
+        timeframe=HOURLY, side=Side.NEUTRAL, group=G_NARROW_CPR,
+        label="Narrow weekly CPR - a tight week that closed near its middle",
         narrow_cpr=WEEKLY, max_width_pct=0.15, max_range_rank=NARROW_RANGE_RANK),
 
     Scanner(
         id="h_squeeze",
-        timeframe=HOURLY, side=Side.NEUTRAL, group=G_COIL,
+        timeframe=HOURLY, side=Side.NEUTRAL, group=G_SQUEEZE,
         label="Tight picture - weekly CPR and 20/50/200 SMA converged, "
               "price inside them",
         squeeze_cpr=WEEKLY, squeeze_smas=STACK, max_cluster_pct=4.0),
@@ -980,14 +989,15 @@ DAILY_SCANNERS: tuple[Scanner, ...] = (
 
     Scanner(
         id="d_narrow_monthly_cpr",
-        timeframe=DAILY, side=Side.NEUTRAL, group=G_COIL,
-        label="Coiled monthly - a tight month that closed near its middle",
+        timeframe=DAILY, side=Side.NEUTRAL, group=G_NARROW_CPR,
+        label="Narrow monthly CPR - a tight month that closed near its "
+              "middle",
         narrow_cpr=MONTHLY, max_width_pct=0.15,
         max_range_rank=NARROW_RANGE_RANK),
 
     Scanner(
         id="d_squeeze",
-        timeframe=DAILY, side=Side.NEUTRAL, group=G_COIL,
+        timeframe=DAILY, side=Side.NEUTRAL, group=G_SQUEEZE,
         label="Tight picture on the daily - monthly CPR and 20/50/200 daily "
               "SMA converged, price inside them",
         # Monthly rather than weekly, matching the narrow-CPR pairing: the level
@@ -1096,7 +1106,7 @@ WEEKLY_SCANNERS: tuple[Scanner, ...] = (
 
     Scanner(
         id="w_squeeze",
-        timeframe=WEEKLY, side=Side.NEUTRAL, group=G_COIL,
+        timeframe=WEEKLY, side=Side.NEUTRAL, group=G_SQUEEZE,
         label="Tight picture on the weekly - monthly CPR and 20/50/200 weekly "
               "SMA converged, price inside them",
         squeeze_cpr=MONTHLY, squeeze_smas=STACK, max_cluster_pct=4.0),

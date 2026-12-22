@@ -283,14 +283,14 @@ def test_each_narrow_scanner_reads_its_own_interval():
     assert evaluate(BY_ID["d_narrow_monthly_cpr"], view) is None
 
 
-# --- the range condition, which is what makes "Coiled" true ----------------- #
+# --- the range condition, which is what makes "narrow CPR" true ------------- #
 #
 # A CPR's width is (2/3)|close - range midpoint|, so it pinches to a point
 # whenever the close finishes mid-range HOWEVER WIDE the period was. Found in
 # production: every name on the panel had TC, BC and pivot near-identical while
 # the periods behind them were ordinary - ANGELONE's week spanned 6.18% against
-# a 6.43% median and its CPR came out 200x narrower than median. The panel sat
-# under a "Coiled" heading and listed midpoint-closes.
+# a 6.43% median and its CPR came out 200x narrower than median. The narrow CPR
+# panel was listing midpoint-closes.
 
 def test_a_tight_cpr_on_a_wide_period_does_not_fire():
     """The defect, in one test. The CPR is as narrow as the fixture can make

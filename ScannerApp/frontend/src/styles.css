@@ -205,9 +205,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 10%, transparent);
 .error { color: var(--short); }
 
 /* --- the side tabs --------------------------------------------------------- */
-/* Bullish / Bearish / Coiled. Coloured on the ACTIVE tab only: three coloured
-   buttons at rest is a traffic light, and the question the row answers is
-   "which one am I looking at". */
+/* Bullish / Bearish / Narrow CPR. Coloured on the ACTIVE tab only: three
+   coloured buttons at rest is a traffic light, and the question the row answers
+   is "which one am I looking at". */
 
 .sides { margin-bottom: 14px; gap: 6px; }
 .sides .tab { text-transform: none; font-size: 13px; padding: 5px 12px; }
