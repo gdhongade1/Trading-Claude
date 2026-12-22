@@ -78,6 +78,19 @@ class Forex:
         return bool(self.enabled and self.symbols and self.interval)
 
 
+# A universe this app defines, rather than one of CPR's named lists.
+#
+# "All" means every name the board actually scanned, which is already exactly
+# the union of the offered lists - see `scan_universe`. So it is the UNFILTERED
+# view of the run, not a sixth index to fetch, and it costs nothing.
+#
+# Deliberately NOT a list in CPR's universe.yaml: written there it would be a
+# second definition of the same set, and the moment `universe.offer` changed
+# the two would disagree and the board would hide rows under a button labelled
+# "All". Resolved from `offered()` here, it cannot.
+ALL = "all"
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     cpr: Path
@@ -106,6 +119,12 @@ class Settings:
                 bad.append(f"paths.{name}: {path} is not a directory")
         if not self.sma_periods:
             bad.append("scan.sma_periods is empty")
+        if set(self.universe_offer) <= {ALL}:
+            # "All" is the union of the OTHER offered lists, so on its own it
+            # is the empty set and the board would scan nothing while looking
+            # configured. Caught here rather than discovered as a quiet market.
+            bad.append("universe.offer must name at least one real list "
+                       "besides 'all', which is their union")
         return bad
 
 
@@ -204,7 +223,8 @@ def bar_cache():
 
 
 def universe(name: str | None = None) -> list[str]:
-    return cpr_config().symbols(name or settings().universe)
+    name = name or settings().universe
+    return scan_universe() if name == ALL else cpr_config().symbols(name)
 
 
 def offered() -> tuple[str, ...]:
@@ -227,5 +247,9 @@ def scan_universe() -> list[str]:
     """
     names: set[str] = set()
     for name in offered():
+        if name == ALL:
+            # Resolved FROM this union, so it contributes nothing to it. The
+            # alternative is unbounded recursion rather than a wrong answer.
+            continue
         names.update(cpr_config().symbols(name))
     return sorted(names)

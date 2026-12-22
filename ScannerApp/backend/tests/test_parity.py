@@ -26,6 +26,24 @@ Either containment breaking means the shared part — the bar, the SMAs, the CPR
 the scanners were duplicated, and duplicating them is what this app set out not
 to do.
 
+### Two containments left when their scanners did
+
+The suite used to compare an ABOUT_TO_CLOSE twin and a "short of the monthly
+CPR" list against the CLI. Both panels were removed from every board on
+request, so neither has a subject here any more:
+
+  * the forming bar is still exercised by `test_session.py`, which owns that
+    question - `test_choose_forming_returns_the_forming_bar` and the
+    after-the-close case beside it;
+  * `short_of_cprs` is still exercised by the straddle block in
+    `test_registry.py`, against a scanner built there. That block holds the
+    actual bug - "has not cleared the TOP edge" read as "below the BOTTOM
+    edge", which emptied the list - and would catch it again.
+
+Neither removal weakens what this suite is for. The containments that remain
+all read the same bars, averages and CPRs on both sides, which is the only
+thing a parity run can tell you.
+
 ### As of a completed session, deliberately
 
 Run intraday, the CLI reads the newest bar in the cache whether or not it is
@@ -64,7 +82,12 @@ OFF = -1
 def world():
     try:
         cache = config.bar_cache()
-        symbols = config.universe()
+        # F&O by name rather than the configured default, which is now "all"
+        # — the union of every offered list. Both sides of this comparison get
+        # whatever is passed here, so the union would still be a fair test;
+        # it would just be twice the symbols to prove the same point about
+        # bars, averages and CPRs.
+        symbols = config.universe("fno")
     except Exception as exc:                          # noqa: BLE001
         pytest.skip(f"shared bar cache unavailable: {exc}")
     if not symbols:
@@ -156,14 +179,6 @@ def test_the_extra_conditions_actually_remove_something(app_hits, cli_long):
         "the daily/monthly CPR conditions rejected nothing"
 
 
-def test_a_closed_scanner_and_its_about_to_close_twin_agree_after_the_close(
-        app_hits):
-    """After the session ends there is no forming bar, so the ABOUT_TO_CLOSE
-    scanner has no answer and must report nothing rather than quietly falling
-    back to the closed bar — which would make it a duplicate of its twin."""
-    assert app_hits["h_bull_full_atc"] == set()
-
-
 # --- the scanners added after the first slice -------------------------------- #
 
 def test_the_cli_squeeze_is_a_subset_of_the_apps(app_hits, cli_long):
@@ -172,27 +187,6 @@ def test_the_cli_squeeze_is_a_subset_of_the_apps(app_hits, cli_long):
     so its list can only be narrower."""
     extra = cli_long.get("squeeze", set()) - app_hits["h_squeeze"]
     assert extra == set(), f"CLI-only squeeze names: {sorted(extra)}"
-
-
-def test_the_cli_undermonth_is_a_subset_of_the_apps(app_hits, cli_long):
-    """Both read "short of the monthly" as 'has not cleared the TOP edge' —
-    `not side.beyond(close, tc)`. Reading it as 'below the BOTTOM edge' instead
-    emptied this list, which is how the bug was found.
-
-    The app is stricter: it also requires the DAILY CPR, which swing.py has no
-    concept of.
-    """
-    extra = app_hits["h_bull_undermonth"] - cli_long.get("under_monthly", set())
-    assert extra == set(), \
-        f"the app admitted names the looser CLI filter rejects: {sorted(extra)}"
-
-
-def test_the_undermonth_list_is_not_empty(app_hits):
-    """The guard against the bug recurring silently. Read as 'below the bottom
-    edge' this list was empty, and an empty list looks exactly like a quiet
-    market rather than a wrong condition."""
-    assert app_hits["h_bull_undermonth"] or app_hits["h_bear_overmonth"], \
-        "both sides empty - check the short_of semantics, not the market"
 
 
 def test_the_bearish_band_mirrors_the_clis(app_hits, cli_short):

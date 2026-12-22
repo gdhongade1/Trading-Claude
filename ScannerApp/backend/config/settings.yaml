@@ -24,11 +24,17 @@ universe:
   # Adding a name here widens what is scanned every tick. Measured on the
   # settled cache: the hourly board is 10.8s over F&O alone and 23.6s over the
   # union, against five minutes between ticks.
-  offer: [fno, nifty50, nifty100, nifty200, nifty500]
-  # Which of `offer` the UI selects on load. F&O first because these scanners
-  # need hourly bars and hourly history outside F&O is thinner — 19 of the 497
-  # have no 60m file at all.
-  default: fno
+  #
+  # `all` is not one of CPR's named lists: this app resolves it to the union of
+  # the others, which is precisely what the board already scans. It is the
+  # unfiltered view of the run, so it costs nothing, and it must never be the
+  # only entry here — on its own the union is empty. See `config.ALL`.
+  offer: [all, fno, nifty50, nifty100, nifty200, nifty500]
+  # Which of `offer` the UI selects on load. Everything scanned, so nothing a
+  # tick found is hidden behind a button on first look. Note that hourly
+  # history outside F&O is thinner — 19 of the 497 have no 60m file at all —
+  # so an hourly panel is quieter per name here than under the F&O filter.
+  default: all
 
 session:
   # NSE regular session, IST. Used to decide whether a bar has finished, which

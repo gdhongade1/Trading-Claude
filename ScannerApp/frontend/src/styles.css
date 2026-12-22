@@ -213,7 +213,8 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 10%, transparent);
 .sides .tab { text-transform: none; font-size: 13px; padding: 5px 12px; }
 .sides .tab.on.side-bullish { background: var(--long); border-color: var(--long); }
 .sides .tab.on.side-bearish { background: var(--short); border-color: var(--short); }
-.sides .tab.on.side-neutral { background: var(--accent); border-color: var(--accent); }
+/* No .side-neutral rule: the direction-free panels are listed under Bullish
+   and there is no third tab to colour. */
 
 /* The side's total row count, so the unchosen tabs still say whether there is
    anything behind them. */

@@ -255,7 +255,7 @@ def test_every_registered_scanner_appears_even_with_no_hits():
     out = ScanRun(timeframe=HOURLY, fired_at=at(FRIDAY, 11, 10))
     grouped = out.by_scanner()
     assert set(grouped) >= {"h_bull_full", "h_bull_below200",
-                            "h_bull_full_atc", "h_bear_full"}
+                            "h_bull_above20_weekly", "h_bear_full"}
     assert all(v == [] for v in grouped.values())
 
 

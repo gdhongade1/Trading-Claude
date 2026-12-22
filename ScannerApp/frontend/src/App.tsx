@@ -5,10 +5,15 @@
  *
  * Side by side they competed for the same screen and neither fitted: twelve
  * panels of up to fifty rows each. In practice you are looking for longs or
- * for shorts, not both at once, so the choice belongs in the navigation. The
- * narrow CPR and squeeze panels get a third tab because they are neither - a
- * narrow CPR is narrow whichever way you mean to trade it, and listing them
- * under both sides double-counted the names.
+ * for shorts, not both at once, so the choice belongs in the navigation.
+ *
+ * ### Two tabs, and the direction-free panels live under Bullish
+ *
+ * The narrow CPR and squeeze panels are neither long nor short - a narrow CPR
+ * is narrow whichever way you mean to trade it - and briefly had a third tab
+ * of their own. Asked for under Bullish instead. They are still listed ONCE,
+ * which is the constraint that matters: putting them under both sides would
+ * double-count every name in them.
  *
  * ### The bar banner is not decoration
  *
@@ -35,31 +40,30 @@ import { fetchBoard, runNow } from "./api";
 // wrong half the time - the board states its own bar below the tabs.
 const TIMEFRAMES: Timeframe[] = ["hourly", "daily", "weekly", "forex"];
 
-// The order the side tabs appear in. "neutral" holds the direction-free panels
-// - narrow CPR and squeeze - and its tab is hidden on a board that has none:
-// the forex board carries two scanners and neither is one of these, so it must
-// not grow an empty tab.
-type Side = "bullish" | "bearish" | "neutral";
-const SIDES: Side[] = ["bullish", "bearish", "neutral"];
-const SIDE_LABELS: Record<Side, string> = {
+// A panel's `side` is the API's vocabulary and still has three values; `Tab`
+// is what the UI offers and has two. That they are no longer the same list IS
+// this change: a "neutral" panel exists and the backend still labels it so,
+// but it has no tab of its own. The type keeps that from being re-conflated.
+type Tab = "bullish" | "bearish";
+const TABS: Tab[] = ["bullish", "bearish"];
+const TAB_LABELS: Record<Tab, string> = {
   bullish: "Bullish",
   bearish: "Bearish",
-  neutral: "Narrow CPR",
 };
 
 /**
- * The third tab names what is actually under it.
+ * Which panels a tab shows.
  *
- * A fixed "Narrow CPR" would overclaim on the weekly board, which carries a
- * squeeze and no narrow CPR panel — the same class of mislabelling the narrow
- * CPR fix was about, and not worth reintroducing in the navigation.
+ * Bullish additionally carries every direction-free panel - narrow CPR and
+ * squeeze. Written as one function rather than a filter at each use site so
+ * that the tab's row tally and the rows it renders can never come from two
+ * different rules; a tab reading "12" over an empty page is exactly the sort
+ * of quiet lie this app is built to avoid.
  */
-function sideLabel(side: Side, panels: ScannerPanel[]): string {
-  if (side !== "neutral") return SIDE_LABELS[side];
-  const narrow = panels.some((p) => p.narrow_cpr);
-  const squeeze = panels.some((p) => p.squeeze_cpr);
-  if (narrow && squeeze) return "Narrow CPR & squeeze";
-  return narrow || !squeeze ? "Narrow CPR" : "Squeeze";
+function panelsFor(tab: Tab, panels: ScannerPanel[]): ScannerPanel[] {
+  return panels.filter(
+    (p) => p.side === tab || (tab === "bullish" && p.side === "neutral"),
+  );
 }
 
 // Scheduled ticks are five minutes apart at the closest, so polling once a
@@ -75,7 +79,7 @@ export default function App() {
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
-  const [side, setSide] = useState<Side>("bullish");
+  const [tab, setTab] = useState<Tab>("bullish");
 
   const load = useCallback(async (tf: Timeframe, uni: string) => {
     try {
@@ -109,15 +113,14 @@ export default function App() {
   }
 
   const panels = board?.scanners ?? [];
-  // Counted per side so the tabs can carry their row totals, and so a side
-  // with no panels at all on this board does not get a tab.
-  const bySide = (s: Side) => panels.filter((p) => p.side === s);
-  const available = SIDES.filter((s) => bySide(s).length > 0);
-  // Switching to a board that has no panels for the chosen side would render
-  // an empty page under a tab that is not there. Fall back to the first side
-  // the board does have.
-  const shown: Side = available.includes(side) ? side : (available[0] ?? "bullish");
-  const chosen = bySide(shown);
+  // Counted per tab so each can carry its row total, and so a tab with no
+  // panels at all on this board is not offered.
+  const available = TABS.filter((t) => panelsFor(t, panels).length > 0);
+  // Switching to a board that has no panels for the chosen tab would render an
+  // empty page under a tab that is not there. Fall back to the first tab the
+  // board does have.
+  const shown: Tab = available.includes(tab) ? tab : (available[0] ?? "bullish");
+  const chosen = panelsFor(shown, panels);
 
   return (
     <div className="app">
@@ -152,15 +155,15 @@ export default function App() {
 
       {board && available.length > 1 && (
         <nav className="sides">
-          {available.map((s) => (
+          {available.map((t) => (
             <button
-              key={s}
-              className={`tab side-${s}${s === shown ? " on" : ""}`}
-              onClick={() => setSide(s)}
+              key={t}
+              className={`tab side-${t}${t === shown ? " on" : ""}`}
+              onClick={() => setTab(t)}
             >
-              {sideLabel(s, bySide(s))}
+              {TAB_LABELS[t]}
               <span className="tally">
-                {bySide(s).reduce((n, p) => n + p.hits.length, 0)}
+                {panelsFor(t, panels).reduce((n, p) => n + p.hits.length, 0)}
               </span>
             </button>
           ))}
@@ -180,6 +183,10 @@ export default function App() {
 }
 
 const UNIVERSE_NAMES: Record<string, string> = {
+  // Not one of CPR's index lists: the backend resolves it to the union of the
+  // others, which is exactly what every tick scans. So "All" is the run with
+  // no filter on it rather than a wider scan.
+  all: "All",
   fno: "F&O",
   nifty50: "Nifty 50",
   nifty100: "Nifty 100",

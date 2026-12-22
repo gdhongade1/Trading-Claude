@@ -277,29 +277,31 @@ you are looking at a chart. Rows are no longer clickable.
 
 ### The board is tabs, not columns
 
-Four timeframe tabs, then **Bullish / Bearish / Narrow CPR** under them, each
-carrying its total row count so the unchosen tabs still say whether there is
-anything behind them. Side by side the two directions competed for the same
-screen and neither fitted — twelve panels of up to fifty rows. In practice you
-are looking for longs or for shorts, not both at once, so the choice belongs in
-the navigation.
+Four timeframe tabs, then **Bullish / Bearish** under them, each carrying its
+total row count so the unchosen tab still says whether there is anything behind
+it. Side by side the two directions competed for the same screen and neither
+fitted — twelve panels of up to fifty rows. In practice you are looking for
+longs or for shorts, not both at once, so the choice belongs in the navigation.
 
-The third tab holds the direction-free panels and is **hidden on a board that
-has none**, so the forex board — two scanners, neither of them direction-free —
-does not grow an empty tab.
+**The narrow CPR and squeeze panels sit under Bullish.** They are neither long
+nor short — a narrow CPR is narrow whichever way you mean to trade it — and
+briefly had a third tab of their own, which was asked to go. The constraint
+that survives the move is that they are listed **once**: putting them under
+both sides would double-count every name in them, which is the same reason
+they are not mirrored per side in the registry.
 
-Its label names what is actually under it, because the narrow CPR and squeeze
-panels do not appear on every board: **Narrow CPR**, **Squeeze**, or **Narrow
-CPR & squeeze**. The weekly board carries a squeeze and no narrow CPR panel, so
-a fixed heading there would overclaim — the same mislabelling the narrow CPR fix
-below was about, and not worth reintroducing in the navigation.
+In the code `Side` and `Tab` are now separate types, three values and two. A
+panel is still labelled `neutral` by the API — that is true of the panel and
+the frontend reads it to decide placement — it simply no longer has a tab named
+after it. Keeping them one type is what would let the distinction quietly
+collapse back.
 
 ## Verification
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 400, no network, frozen clock
-python3 -m pytest -m parity -q       # 11, against the real cache (~37s)
+python3 -m pytest -q                 # 408, no network, frozen clock
+python3 -m pytest -m parity -q       # 8, against the real cache (~37s)
 
 cd ../frontend && npm run build      # typecheck + bundle
 
@@ -398,66 +400,108 @@ visible instead of silent.
 
 ## What is built
 
-**52 scanners** across four boards: ten hourly, ten daily, eleven weekly, four
-Dow reversals split across the hourly and daily boards, three swing-high
-breakouts and twelve LL CRC lists (one and four per NSE board respectively),
-and two on forex.
+**33 scanners** across four boards: twelve hourly, ten daily, nine weekly and
+two on forex — counting the Dow reversals, swing-high breakouts and LL CRC
+lists that sit on those boards.
 
 The three NSE boards scan the **union of the offered universes — 497 symbols**
-— and the UI filters rows to Nifty 50 / 100 / 200 / 500 or F&O without
+— and the UI filters rows to All / F&O / Nifty 50 / 100 / 200 / 500 without
 rescanning. See "Filtering by universe" below.
 
-**The hourly board: ten scanners**, plus the two Dow entries below.
+**The hourly board: twelve scanners.**
 
 | id | side | conditions |
 |---|---|---|
 | `h_bull_full` | long | above daily + weekly + monthly CPR, above 20/50/200 SMA |
 | `h_bear_full` | short | the mirror |
-| `h_bull_full_atc` | long | the same, read off the **forming** candle |
-| `h_bear_full_atc` | short | the mirror |
 | `h_bull_below200` | long | above 20 + 50 SMA, below the 200 |
 | `h_bear_above200` | short | below 20 + 50 SMA, above the 200 |
-| `h_bull_undermonth` | long | above daily + weekly CPR and all SMAs, **short of** the monthly |
-| `h_bear_overmonth` | short | the mirror |
-| `h_narrow_weekly_cpr` | — | weekly CPR width ≤ 0.15% of close |
+| `h_bull_above20_weekly` | long | above the 20 SMA and the **weekly CPR**, below 50 and 200 |
+| `h_bear_below20_weekly` | short | the mirror |
+| `h_narrow_weekly_cpr` | — | narrow weekly CPR: width ≤ 0.15% of close **and** a bottom-quintile weekly range |
 | `h_squeeze` | — | weekly CPR edges + 20/50/200 SMA within 4%, price inside |
+| `h_bull_dowbreak` / `h_bear_dowbreak` | both | Dow reversal off daily pivots |
+| `h_bull_swingbreak` | long | the stack, plus a close through a confirmed swing high |
+| `h_bull_llcrc` | long | LL CRC complete — closed back through the lower-low candle's high after retesting it |
 
-**And the daily board, the same ten shapes on daily bars**, with `d_` ids and
-narrow MONTHLY CPR in place of weekly.
+**The daily board: ten**, with `d_` ids. The same full stack, the same
+structural four, and **one** band rung rather than two — gated on the
+**monthly** CPR, one timeframe above its own, where hourly's is gated on the
+weekly:
 
-**And the weekly board: eleven, not ten**, with `w_` ids — the band is split in
-two and there is no narrow-CPR entry.
+| id | side | conditions |
+|---|---|---|
+| `d_bull_full` / `d_bear_full` | both | above/below daily + weekly + monthly CPR and 20/50/200 daily SMA |
+| `d_bull_above20_monthly` | long | above the 20 SMA and the **monthly CPR**, below 50 and 200 |
+| `d_bear_below20_monthly` | short | the mirror |
+| `d_narrow_monthly_cpr` | — | narrow **monthly** CPR, by the same two-part rule |
+| `d_squeeze` | — | monthly CPR edges + 20/50/200 daily SMA within 4%, price inside |
+| `d_bull_dowbreak` / `d_bear_dowbreak` | both | Dow reversal off daily pivots |
+| `d_bull_swingbreak` | long | the stack, plus a close through a confirmed swing high |
+| `d_bull_llcrc` | long | LL CRC complete, on daily bars |
+
+**And the weekly board: nine**, with `w_` ids — the band is split in two, and
+there is no narrow-CPR entry and no Dow entry:
 
 | id | side | conditions |
 |---|---|---|
 | `w_bull_full` / `w_bear_full` | both | above/below daily + weekly + monthly CPR and 20/50/200 weekly SMA |
-| `w_bull_full_atc` / `w_bear_full_atc` | both | the same, read off the **forming** week |
 | `w_bull_below50` / `w_bear_above50` | both | past the 20 weekly SMA, the 50 still ahead |
 | `w_bull_below200` / `w_bear_above200` | both | past the 50 weekly SMA, the 200 still ahead |
-| `w_bull_undermonth` / `w_bear_overmonth` | both | above/below daily + weekly CPR and all SMAs, **short of** the monthly |
 | `w_squeeze` | — | monthly CPR edges + 20/50/200 weekly SMA within 4%, price inside |
+| `w_bull_swingbreak` | long | the stack, plus a close through a confirmed swing high |
+| `w_bull_llcrc` | long | LL CRC complete, on weekly bars |
 
-Ten, not twelve. **Narrow CPR and squeeze are direction-free** — a narrow
+#### What used to be here, and why it is not
+
+Three readings were listed on every board and have been removed on request:
+
+| removed | what it asked |
+|---|---|
+| `*_full_atc` | the full stack read off the **forming** candle — "about to close above everything" |
+| `*_undermonth` / `*_overmonth` | above daily + weekly CPR and all SMAs, **short of** the monthly |
+| `*_llcrc_armed`, `*_llcrc_full`, `*_llcrc_full_armed` | the retest awaiting its close, and the two stack-gated reclaim variants |
+
+The daily board also lost its `below200` band rung, and gained
+`d_bull_above20_monthly` in its place.
+
+**The engine still carries all three capabilities** — `Mode.ABOUT_TO_CLOSE`,
+`short_of_cprs` and `llcrc.ARMED` — and each is still covered by tests that
+build their own scanner rather than looking one up by id. Each is one tuple
+away from being back on a board, and `short_of_cprs` in particular encodes a
+distinction that cost a measured bug to get right (below). Deleting the
+mechanism to match the request would throw that away to save nothing.
+
+**Narrow CPR and squeeze are direction-free** — a narrow
 range is narrow and a cluster is tight whichever way you mean to trade it — so
 they appear once rather than mirrored per side. The requested list has "tight
 picture" under both bullish and bearish; listing it twice would report the same
 names twice and make the counts lie. `swing.py` already says so and computes the
 squeeze once. A test asserts no structural scanner is ever duplicated.
 
-### The weekly band is two rungs, and that is why the SMA sets are split
+### The band is rungs, and that is why the SMA sets are split
 
-Hourly and daily ask one question about the averages — "above the 20 and the 50,
-below the 200". Weekly asks two: **above 20, below 50**, and separately **above
-50, below 200**. On a weekly chart a stock takes months to cross an average, so
-those are two distinct stages of the same recovery rather than one list.
+A band scanner says which side of *each* average price must sit on, and the
+boards ask for different numbers of rungs:
+
+| board | rungs per side |
+|---|---|
+| hourly | **above 20, below 50 and 200** (gated on the weekly CPR), and **above 20 and 50, below 200** |
+| daily | **above 20, below 50 and 200** (gated on the monthly CPR) |
+| weekly | **above 20, below 50**, and **above 50, below 200** |
+
+On a weekly chart a stock takes months to cross an average, so those are two
+distinct stages of the same recovery rather than one list. The counts differ
+because the request differed; the test writes them out rather than deriving one
+board from another.
 
 This is the reason `above_smas` and `below_smas` are separate sets rather than
 one ordered `smas=(20, 50, 200)` tuple. A single tuple cannot say which side of
-each average price must sit on, so the weekly rows would have been silently
+each average price must sit on, so these rows would have been silently
 unrepresentable — the registry was built this way from the start specifically to
-hold them. A test asserts the two rungs can never both fire for one name, since
-`below 50` and `above 50` contradict and the weekly board is the only place
-where double-counting one symbol is possible.
+hold them. A test asserts the two rungs can never both fire for one name, on either board
+that has two, since `below 50` and `above 50` contradict — a second rung is the
+only way to double-count one symbol.
 
 ### The same three numbers mean different things per board
 
@@ -724,8 +768,7 @@ measurement behind it at all.
 
 ### The swing-high breakout: the same candle does all three things
 
-Three more — `h_bull_swingbreak`, `d_bull_swingbreak`, `w_bull_swingbreak` —
-bringing the total to **38**, before the LL CRC and forex ones below. One
+Three — `h_bull_swingbreak`, `d_bull_swingbreak`, `w_bull_swingbreak`. One
 shape, one per NSE board:
 
 > price closes above all three CPRs and all three SMAs, has made a swing high,
@@ -811,9 +854,16 @@ money on every timeframe, stop, target and filter tried.
 
 ### LL CRC: the lower-low reclaim, and the one positive measurement here
 
-Twelve more — `{h,d,w}_bull_llcrc`, `_llcrc_armed`, `_llcrc_full`,
-`_llcrc_full_armed` — bringing the total to **50**. Lower Low, **C**lose back
-through that candle's high, **R**etest down inside it, **C**lose through again.
+One per NSE board — `{h,d,w}_bull_llcrc`. Lower Low, **C**lose back through
+that candle's high, **R**etest down inside it, **C**lose through again.
+
+There were four variants per board: the completed reclaim, the armed retest,
+and both again gated on the full stack. Three of the four were removed on
+request and the completed reclaim is what is listed now. The measurements
+below were taken while all four existed, and are left as they were taken —
+`llcrc.ARMED` is still a state the adapter reports and the engine still
+reaches it, so the armed rows still describe real behaviour; they simply no
+longer have a panel.
 
 **The pattern is not implemented here.** `LLReclaim/llreclaim/engine/` is a
 pure state machine whose sequence *is* the requested one, state for state, and
@@ -888,8 +938,8 @@ two columns above are most of the difference.
 So both LL CRC conditions now require the break to be real: the reclaim close
 must clear the LL candle's high by **≥ 0.30%** (`MIN_BREACH_PCT`), and that
 candle must have traded above its own open (`require_ll_upper_wick`). Applied as
-a rule over the generated scanner tuple, so a fifth variant added later inherits
-it. At one settled instant:
+a rule over the generated scanner tuple, so a variant added later inherits it.
+At one settled instant, across the four panels that existed then:
 
 | panel | before | after |
 |---|---|---|
@@ -1025,11 +1075,11 @@ comparison that dates the crossing has to use the first.
 
 | | dated | why |
 |---|---|---|
-| full stack, band rungs, short-of-monthly (28 scanners) | **yes** | a crossing is exactly what they report |
+| full stack, band rungs (18 scanners) | **yes** | a crossing is exactly what they report |
 | narrow CPR, squeeze (5) | no | a squeeze is a *state*; `swing.py:604` reaches the same conclusion |
 | Dow reversals (4) | no | `_dow_hit` already requires the previous bar to have been on the other side |
 | swing-high breakout (3) | no | `_swing_break_ok` dates its own break, per bar |
-| LL CRC (12) | no | the engine's state machine dates its own trigger |
+| LL CRC (3) | no | the engine's state machine dates its own trigger |
 
 The three undated groups are *stricter* than a session gate, not looser. Adding
 one on top would mean two rules had to be read together to know what a panel
@@ -1048,7 +1098,7 @@ Real cache, 497 symbols, 17–18 Dec, before → after:
 | `d_bear_full` | 86 | **20** |
 | `w_bull_full` | 48 | **23** |
 | `w_bear_above200` | 73 | **12** |
-| `d_squeeze`, `d_narrow_monthly_cpr`, `d_bull_swingbreak`, `d_*_dowbreak`, `d_bull_llcrc_armed` | — | **unchanged** |
+| `d_squeeze`, `d_narrow_monthly_cpr`, `d_bull_swingbreak`, `d_*_dowbreak`, the daily LL CRC panels | — | **unchanged** |
 
 Roughly halved, and the undated panels byte-identical — which is the partition
 holding in production rather than only in a test.
@@ -1084,9 +1134,32 @@ level disagreement into an arithmetic one.
 
 ## Filtering by universe
 
-Five buttons under the timeframe tabs: **F&O, Nifty 50, Nifty 100, Nifty 200,
-Nifty 500**, from `universe.offer` in `backend/config/settings.yaml`. F&O is
-selected on load.
+Six buttons under the timeframe tabs: **All, F&O, Nifty 50, Nifty 100, Nifty
+200, Nifty 500**, from `universe.offer` in `backend/config/settings.yaml`. All
+is selected on load, so nothing a tick found is hidden behind a filter on first
+look.
+
+### "All" is resolved, not configured
+
+`all` is **not** one of CPR's named lists. This app resolves it to the union of
+the other offered lists — which is precisely the set the board already scans —
+so it is the *unfiltered view of the run* rather than a sixth index, and it
+costs nothing.
+
+Writing it into CPR's `universe.yaml` instead would have been a second
+definition of the same set. The moment `universe.offer` changed, the two would
+disagree and the board would hide rows under a button labelled "All", which is
+the one thing that button must never do. Resolved from `offered()` in
+`config.universe`, it cannot. Two consequences follow and are both tested:
+`scan_universe` must skip `all` while building the union it is made of, or the
+lookup recurses; and `all` alone in `universe.offer` is an empty union, so
+`Settings.check()` rejects it rather than letting the board scan nothing while
+looking configured.
+
+One caveat worth stating, since All is now the default: **hourly history
+outside F&O is thinner** — 19 of the 497 have no `60m` file at all — so an
+hourly panel is quieter per name under All than under the F&O filter. The
+runner already counts and reports the symbols it could not read.
 
 **The board scans the union once and filters rows when they are read.** That
 works because the union is barely larger than its largest member: every Nifty

@@ -206,8 +206,8 @@ def test_the_narrow_cpr_and_squeeze_scanners_are_not_dated(sid):
                                  "d_bull_dowbreak", "d_bear_dowbreak",
                                  "h_bull_swingbreak", "d_bull_swingbreak",
                                  "w_bull_swingbreak",
-                                 "h_bull_llcrc", "d_bull_llcrc_armed",
-                                 "w_bull_llcrc_full"])
+                                 "h_bull_llcrc", "d_bull_llcrc",
+                                 "w_bull_llcrc"])
 def test_the_scanners_that_already_date_themselves_are_left_alone(sid):
     """Dow, swing-break and LL CRC each require their own break to be new, on a
     BAR basis, which is stricter than a session. Layering a session gate on top
@@ -232,7 +232,7 @@ def test_every_scanner_is_either_dated_or_deliberately_not():
         if s.fresh_sessions >= 0:
             assert not (s.is_structural or s.is_dow or s.swing_breakout
                         or s.llcrc), s.id
-    assert len(dated) == 28, "28 directional CPR/SMA scanners across four boards"
+    assert len(dated) == 18, "18 directional CPR/SMA scanners across four boards"
 
 
 @pytest.mark.parametrize("timeframe", [HOURLY, DAILY, WEEKLY, "forex"])

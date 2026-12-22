@@ -53,6 +53,34 @@ LOW_CPR = _cpr(88.0, 84.0, 85.0)
 HIGH_CPR = _cpr(140.0, 120.0, 138.0)
 
 
+# --- capabilities the boards no longer use ---------------------------------- #
+#
+# Three of the engine's readings are now exercised against scanners BUILT HERE
+# rather than looked up by id, because every board that carried them was
+# stripped on request:
+#
+#   short_of_cprs        the "still short of the monthly CPR" panels
+#   llcrc.ARMED          the "retested, awaiting the close" panels
+#   Mode.ABOUT_TO_CLOSE  the "about to close" panels
+#
+# The capabilities stay and stay tested. Each is one tuple away from being back
+# on a board, and `short_of_cprs` in particular encodes a distinction that cost
+# a measured bug to get right: "has not cleared the top edge" is not "is below
+# the bottom edge". What a board actually carries is a separate question, owned
+# by the `..._in_the_requested_list_is_present` tests - which is exactly why
+# these two were tangled before, and are not now.
+UNDERMONTH = Scanner(
+    id="x_bull_undermonth", timeframe=HOURLY, side=Side.LONG,
+    label="above daily and weekly CPR and the stack, short of the monthly",
+    above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+    above_smas=(20, 50, 200))
+OVERMONTH = Scanner(
+    id="x_bear_overmonth", timeframe=HOURLY, side=Side.SHORT,
+    label="below daily and weekly CPR and the stack, short of the monthly",
+    below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
+    below_smas=(20, 50, 200))
+
+
 def test_the_fixtures_are_where_the_tests_assume():
     """Pinned, because a CPR's TC is not the number you first expect: it is
     max(TC, BC) after labelling, and getting it wrong silently moves the
@@ -187,13 +215,6 @@ def test_distance_is_signed_from_the_trades_point_of_view():
 
 
 # --- the registry itself ----------------------------------------------------- #
-
-def test_about_to_close_differs_from_closed_only_in_the_bar_it_reads():
-    closed, atc = BY_ID["h_bull_full"], BY_ID["h_bull_full_atc"]
-    assert atc.mode.forming and not closed.mode.forming
-    for field in ("above_cprs", "below_cprs", "above_smas", "below_smas"):
-        assert getattr(closed, field) == getattr(atc, field), field
-
 
 def test_scanner_ids_are_unique():
     ids = [s.id for s in SCANNERS]
@@ -458,7 +479,7 @@ def test_the_bearish_band_mirrors_the_bullish_one():
 
 
 def test_undermonth_needs_the_monthly_still_ahead():
-    s = BY_ID["h_bull_undermonth"]
+    s = UNDERMONTH
     # daily and weekly cleared, monthly above -> fires
     assert evaluate(s, _view(cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
                                    MONTHLY: HIGH_CPR})) is not None
@@ -468,14 +489,14 @@ def test_undermonth_needs_the_monthly_still_ahead():
 
 
 def test_undermonth_still_requires_the_averages():
-    assert evaluate(BY_ID["h_bull_undermonth"],
+    assert evaluate(UNDERMONTH,
                     _view(cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
                                 MONTHLY: HIGH_CPR},
                           smas={20: 105.0, 50: 85.0, 200: 80.0})) is None
 
 
 def test_the_bearish_overmonth_mirrors_it():
-    s = BY_ID["h_bear_overmonth"]
+    s = OVERMONTH
     smas = {20: 110.0, 50: 115.0, 200: 120.0}
     assert evaluate(s, _view(cprs={DAILY: HIGH_CPR, WEEKLY: HIGH_CPR,
                                    MONTHLY: LOW_CPR}, smas=smas)) is not None
@@ -483,29 +504,32 @@ def test_the_bearish_overmonth_mirrors_it():
                                    MONTHLY: HIGH_CPR}, smas=smas)) is None
 
 
-def test_both_about_to_close_scanners_differ_from_their_twins_only_in_the_bar():
-    for closed_id, atc_id in (("h_bull_full", "h_bull_full_atc"),
-                              ("h_bear_full", "h_bear_full_atc")):
-        closed, atc = BY_ID[closed_id], BY_ID[atc_id]
-        assert atc.mode.forming and not closed.mode.forming
-        for field in ("above_cprs", "below_cprs", "above_smas", "below_smas"):
-            assert getattr(closed, field) == getattr(atc, field), atc_id
-        assert closed.side is atc.side
+def test_no_board_reads_a_forming_bar_any_more():
+    """Every "about to close" panel was removed from all three boards, so the
+    whole registry now reads completed candles only. Worth pinning rather than
+    leaving implicit: `runner._scan_symbol` builds one view per distinct mode,
+    and this is what makes that one view instead of two.
+
+    The forming-bar machinery itself is untouched and still covered - by
+    `test_session.py::test_choose_forming_returns_the_forming_bar` and the
+    after-the-close case beside it, which are where that question belongs.
+    """
+    assert all(s.mode is Mode.CLOSED for s in SCANNERS)
+    assert not any(s.mode.forming for s in SCANNERS)
 
 
 def test_every_hourly_scanner_in_the_requested_list_is_present():
     """Read against the original list, so a missing line is visible."""
     expected = {
         "h_bull_full", "h_bear_full",               # above/below D+W+M + SMAs
-        "h_bull_full_atc", "h_bear_full_atc",       # the same, about to close
-        "h_bull_below200", "h_bear_above200",       # the band
-        "h_bull_undermonth", "h_bear_overmonth",    # short of the monthly
+        "h_bull_below200", "h_bear_above200",       # the band, upper rung
+        "h_bull_above20_weekly",                    # the band, lower rung,
+        "h_bear_below20_weekly",                    # gated on the weekly CPR
         "h_narrow_weekly_cpr",                      # narrow MONTHLY is on the
         "h_squeeze",                                # daily board - see below
         "h_bull_dowbreak", "h_bear_dowbreak",       # Dow reversal, daily pivots
         "h_bull_swingbreak",                        # long only - see below
-        "h_bull_llcrc", "h_bull_llcrc_armed",       # LL CRC, both states
-        "h_bull_llcrc_full", "h_bull_llcrc_full_armed",   # ... + the stack
+        "h_bull_llcrc",                             # the completed reclaim only
     }
     assert {s.id for s in for_timeframe(HOURLY)} == expected
 
@@ -518,12 +542,12 @@ def test_the_sides_balance_except_where_they_are_meant_not_to():
     unmirrored = [s for s in hourly if s.swing_breakout or s.llcrc]
     assert longs == shorts + len(unmirrored), (
         "every directional scanner is mirrored EXCEPT the swing-high breakout "
-        "and the four LL CRC lists, all asked for long-only. LL CRC has a "
+        "and the LL CRC list, both asked for long-only. LL CRC has a "
         "higher-high mirror in LLReclaim's engine, but nobody asked for it and "
         "the measured result is for the long side")
-    assert len(unmirrored) == 5
+    assert len(unmirrored) == 2
     assert all(s.side is Side.LONG for s in unmirrored)
-    assert neutral == 2, "narrow weekly and squeeze - once each"
+    assert neutral == 2, "narrow weekly CPR and squeeze - once each"
 
 
 # --- "short of" is not "below", and the difference is the whole bug ---------- #
@@ -544,7 +568,7 @@ def test_price_inside_the_monthly_range_is_short_of_it():
     below the bottom edge. Measured at 13:15 on 18-Dec it matched 0 long names
     against the correct reading's 5.
     """
-    hit = evaluate(BY_ID["h_bull_undermonth"],
+    hit = evaluate(UNDERMONTH,
                    _view(cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
                                MONTHLY: STRADDLE_CPR}))
     assert hit is not None
@@ -555,7 +579,7 @@ def test_a_close_exactly_on_the_monthly_tc_has_not_cleared_it():
     counts as short of it. The strict tests go the other way — touching a level
     is not clearing it — which is why both forms exist."""
     on_tc = STRADDLE_CPR
-    hit = evaluate(BY_ID["h_bull_undermonth"],
+    hit = evaluate(UNDERMONTH,
                    _view(close=on_tc.tc,
                          cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
                                MONTHLY: on_tc},
@@ -566,7 +590,7 @@ def test_a_close_exactly_on_the_monthly_tc_has_not_cleared_it():
 def test_clearing_the_monthly_tc_leaves_the_undermonth_list():
     """By a hair, so the boundary is the thing being tested."""
     cpr = STRADDLE_CPR
-    assert evaluate(BY_ID["h_bull_undermonth"],
+    assert evaluate(UNDERMONTH,
                     _view(close=cpr.tc + 0.01,
                           cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
                                 MONTHLY: cpr},
@@ -577,11 +601,11 @@ def test_the_bearish_side_is_short_of_the_bottom_edge():
     """Mirrored: a short has not cleared the monthly until it is below BC."""
     smas = {20: 110.0, 50: 115.0, 200: 120.0}
     cprs = {DAILY: HIGH_CPR, WEEKLY: HIGH_CPR, MONTHLY: STRADDLE_CPR}
-    assert evaluate(BY_ID["h_bear_overmonth"],
+    assert evaluate(OVERMONTH,
                     _view(cprs=cprs, smas=smas)) is not None
     # once below the monthly BC it is no longer "short of" it
     gone = STRADDLE_CPR
-    assert evaluate(BY_ID["h_bear_overmonth"],
+    assert evaluate(OVERMONTH,
                     _view(close=gone.bc - 0.01,
                           cprs={DAILY: HIGH_CPR, WEEKLY: HIGH_CPR,
                                 MONTHLY: gone},
@@ -591,7 +615,7 @@ def test_the_bearish_side_is_short_of_the_bottom_edge():
 def test_a_still_ahead_level_is_never_named_the_barrier():
     """The barrier is what price CLEARED. Naming a level it has not reached
     would report an unpassed level as passed."""
-    hit = evaluate(BY_ID["h_bull_undermonth"],
+    hit = evaluate(UNDERMONTH,
                    _view(cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
                                MONTHLY: STRADDLE_CPR}))
     assert "monthly" not in hit.barrier_name
@@ -615,29 +639,49 @@ def test_below_cprs_still_means_below_the_whole_range():
 def test_every_daily_scanner_in_the_requested_list_is_present():
     expected = {
         "d_bull_full", "d_bear_full",
-        "d_bull_full_atc", "d_bear_full_atc",
-        "d_bull_below200", "d_bear_above200",
-        "d_bull_undermonth", "d_bear_overmonth",
+        "d_bull_above20_monthly", "d_bear_below20_monthly",
         "d_narrow_monthly_cpr",
         "d_squeeze",
         "d_bull_dowbreak", "d_bear_dowbreak",
         "d_bull_swingbreak",
-        "d_bull_llcrc", "d_bull_llcrc_armed",
-        "d_bull_llcrc_full", "d_bull_llcrc_full_armed",
+        "d_bull_llcrc",
     }
     assert {s.id for s in for_timeframe(DAILY)} == expected
 
 
-def test_the_daily_board_mirrors_the_hourly_one_shape_for_shape():
-    """Same conditions, different bars. A shape present on one board and not
-    the other is a gap in the list rather than a design decision — except the
-    narrow-CPR pair, which is split on purpose and asserted below."""
+def test_the_two_boards_differ_only_where_they_are_meant_to():
+    """The boards used to be shape-for-shape identical. They are not any more,
+    and the differences are the point rather than a gap in the list:
+
+    - the hourly board keeps the 20/50-vs-200 rung; the daily board does not.
+    - each board's lower rung is gated on the CPR one timeframe ABOVE its own,
+      so hourly asks about the weekly CPR and daily about the monthly.
+
+    Asserted as an exact set difference, so a shape that drifts apart for any
+    OTHER reason still fails.
+    """
     def shapes(tf):
         return {(s.side, s.mode, s.above_cprs, s.below_cprs, s.short_of_cprs,
                  s.above_smas, s.below_smas)
                 for s in for_timeframe(tf) if not s.is_structural}
 
-    assert shapes(HOURLY) == shapes(DAILY)
+    hourly_only = shapes(HOURLY) - shapes(DAILY)
+    daily_only = shapes(DAILY) - shapes(HOURLY)
+
+    # The 20/50-vs-200 rung, both sides, hourly only.
+    assert {(sh[0], sh[5], sh[6]) for sh in hourly_only} == {
+        (Side.LONG, (20, 50), (200,)),
+        (Side.SHORT, (200,), (20, 50)),
+        (Side.LONG, (20,), (50, 200)),
+        (Side.SHORT, (50, 200), (20,)),
+    }
+    # The lower rung differs only in WHICH CPR it names.
+    assert {sh[2] or sh[3] for sh in hourly_only if sh[2] or sh[3]} == {(WEEKLY,)}
+    assert {sh[2] or sh[3] for sh in daily_only if sh[2] or sh[3]} == {(MONTHLY,)}
+    assert {(sh[0], sh[5], sh[6]) for sh in daily_only} == {
+        (Side.LONG, (20,), (50, 200)),
+        (Side.SHORT, (50, 200), (20,)),
+    }
 
 
 def test_the_daily_averages_are_measured_on_daily_bars():
@@ -670,10 +714,12 @@ def test_the_daily_sides_balance():
     daily = for_timeframe(DAILY)
     longs = sum(1 for s in daily if s.side is Side.LONG)
     shorts = sum(1 for s in daily if s.side is Side.SHORT)
-    # Unmirrored, all long only: the swing-high breakout and four LL CRC.
-    assert shorts == 5
-    assert longs == 5 + len([s for s in daily if s.swing_breakout or s.llcrc])
-    assert longs == 10
+    # Unmirrored, both long only: the swing-high breakout and the LL CRC.
+    unmirrored = [s for s in daily if s.swing_breakout or s.llcrc]
+    assert len(unmirrored) == 2
+    assert shorts == 3
+    assert longs == shorts + len(unmirrored)
+    assert longs == 5
     assert sum(1 for s in daily if s.side is Side.NEUTRAL) == 2
 
 
@@ -685,17 +731,29 @@ def test_a_daily_scanner_evaluates_the_same_way_as_its_hourly_twin():
     """The evaluation is timeframe-agnostic; only the bars differ. Fed the same
     view, the twins must agree — if they ever stop, a condition was changed on
     one board and not the other."""
-    for h_id, d_id in (("h_bull_full", "d_bull_full"),
-                       ("h_bear_full", "d_bear_full"),
-                       ("h_bull_below200", "d_bull_below200"),
-                       ("h_bull_undermonth", "d_bull_undermonth")):
-        view = _view(cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR,
-                           MONTHLY: STRADDLE_CPR})
-        a = evaluate(BY_ID[h_id], view)
-        b = evaluate(BY_ID[d_id], view)
-        assert (a is None) == (b is None), (h_id, d_id)
-        if a is not None:
-            assert (a.barrier, a.barrier_name) == (b.barrier, b.barrier_name)
+    pairs = (("h_bull_full", "d_bull_full"),
+             ("h_bear_full", "d_bear_full"),
+             # Twins apart from WHICH CPR the rung names - hourly asks about
+             # the weekly, daily about the monthly. The views below give both
+             # intervals the same CPR, so the pair is comparable and the
+             # difference that remains is the one the registry intends.
+             ("h_bull_above20_weekly", "d_bull_above20_monthly"),
+             ("h_bear_below20_weekly", "d_bear_below20_monthly"))
+    views = (
+        _view(cprs={i: LOW_CPR for i in (DAILY, WEEKLY, MONTHLY)}),
+        _view(cprs={i: HIGH_CPR for i in (DAILY, WEEKLY, MONTHLY)},
+              smas={20: 110.0, 50: 115.0, 200: 120.0}),
+        _view(cprs={i: LOW_CPR for i in (DAILY, WEEKLY, MONTHLY)},
+              smas={20: 90.0, 50: 115.0, 200: 120.0}),
+    )
+    for h_id, d_id in pairs:
+        for view in views:
+            a = evaluate(BY_ID[h_id], view)
+            b = evaluate(BY_ID[d_id], view)
+            assert (a is None) == (b is None), (h_id, d_id, view.bar.close)
+            if a is not None:
+                assert (a.barrier, a.barrier_name) == (b.barrier,
+                                                       b.barrier_name)
 
 
 def test_scanner_ids_are_unique_across_both_boards():
@@ -719,27 +777,36 @@ def test_every_scanner_id_is_prefixed_by_its_timeframe():
 # where one board carries two band scanners per side.
 # =========================================================================== #
 
-def test_the_weekly_board_carries_two_band_rungs_per_side():
-    """Not a styling detail: the request lists both, and collapsing them into
-    one list would merge two different stages of a recovery."""
-    for side in (Side.LONG, Side.SHORT):
-        rungs = [s.id for s in for_timeframe(WEEKLY)
-                 if s.side is side and s.above_smas and s.below_smas]
-        assert len(rungs) == 2, (side, rungs)
+def test_each_board_carries_the_number_of_band_rungs_it_was_asked_for():
+    """Not a styling detail: the request lists each rung separately, and
+    collapsing two into one would merge two different stages of a recovery.
 
-    for timeframe in (HOURLY, DAILY):
-        rungs = [s.id for s in for_timeframe(timeframe)
-                 if s.side is Side.LONG and s.above_smas and s.below_smas]
-        assert len(rungs) == 1, (timeframe, rungs)
+    Hourly and weekly carry two rungs per side, daily one. The counts differ
+    because the request differed, which is why they are written out rather
+    than derived from each other.
+    """
+    expected = {WEEKLY: 2, HOURLY: 2, DAILY: 1}
+    for timeframe, want in expected.items():
+        for side in (Side.LONG, Side.SHORT):
+            rungs = [s.id for s in for_timeframe(timeframe)
+                     if s.side is side and s.above_smas and s.below_smas]
+            assert len(rungs) == want, (timeframe, side, rungs)
 
 
-def test_the_two_rungs_cannot_both_hold_for_one_name():
+@pytest.mark.parametrize("pair", [
+    ("w_bull_below50", "w_bull_below200"),
+    # The hourly pair contradicts on the same average: one wants the 50 ahead,
+    # the other wants it cleared. Added when the lower rung was, because a
+    # second rung on a board is the only way to double-count a name.
+    ("h_bull_above20_weekly", "h_bull_below200"),
+])
+def test_the_two_rungs_cannot_both_hold_for_one_name(pair):
     """`below 50` and `above 50` contradict, so the rungs partition rather than
-    overlap. A name appearing in both lists would be double-counted on the one
-    board where that is possible."""
+    overlap. A name appearing in both lists would be double-counted."""
     for close in (82.0, 87.0, 95.0, 120.0):
-        view = _view(close=close, smas={20: 80.0, 50: 90.0, 200: 110.0})
-        fired = [sid for sid in ("w_bull_below50", "w_bull_below200")
+        view = _view(close=close, smas={20: 80.0, 50: 90.0, 200: 110.0},
+                     cprs={DAILY: LOW_CPR, WEEKLY: LOW_CPR, MONTHLY: LOW_CPR})
+        fired = [sid for sid in pair
                  if evaluate(BY_ID[sid], view) is not None]
         assert len(fired) <= 1, (close, fired)
 
@@ -1088,6 +1155,26 @@ def _llcrc_view(reclaim, **kw):
     return replace(_view(**kw), reclaim=reclaim)
 
 
+def _ad_hoc_llcrc(sid: str, **kw) -> Scanner:
+    """An LL CRC scanner carrying the two reality conditions that the registry
+    applies as a RULE over its generated tuple rather than per constructor. Set
+    here too, so an ad-hoc scanner behaves exactly like a registered one and a
+    test using it cannot accidentally be testing a laxer scanner."""
+    return Scanner(id=sid, timeframe=DAILY, side=Side.LONG,
+                   label=sid, min_breach_pct=registry.MIN_BREACH_PCT,
+                   require_ll_upper_wick=True, **kw)
+
+
+# Neither reading is on a board any more: the armed panels were removed from
+# all three boards on request, and so were the stack variants. Built here so
+# the engine stays covered - see the note beside UNDERMONTH at the top of this
+# file for why the capabilities are kept.
+ARMED_LLCRC = _ad_hoc_llcrc("x_bull_llcrc_armed", llcrc=llcrc_mod.ARMED)
+FULL_LLCRC = _ad_hoc_llcrc(
+    "x_bull_llcrc_full", llcrc=llcrc_mod.TRIGGERED,
+    above_cprs=(DAILY, WEEKLY, MONTHLY), above_smas=(20, 50, 200))
+
+
 def test_a_completed_llcrc_fires_and_names_the_reclaim_level():
     hit = evaluate(BY_ID["d_bull_llcrc"],
                    _llcrc_view(_Reclaim(triggered_here=True)))
@@ -1108,7 +1195,7 @@ def test_a_setup_sitting_in_triggered_is_not_relisted_every_bar():
 
 def test_an_armed_llcrc_reports_the_room_left_to_the_trigger():
     # Armed means the close is still UNDER the level, so put it there.
-    hit = evaluate(BY_ID["d_bull_llcrc_armed"],
+    hit = evaluate(ARMED_LLCRC,
                    _llcrc_view(_Reclaim(trigger=105.0, armed=True)))
     assert hit is not None
     assert hit.metric_name == "room to"
@@ -1120,13 +1207,13 @@ def test_armed_refuses_a_setup_that_has_not_retested_yet():
     """PIVOT_MARKED and BREACHED are real and `llr.py scan` lists them, but
     they are a different list from "the retest is in and only the close is
     missing"."""
-    assert evaluate(BY_ID["d_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_Reclaim(trigger=105.0, armed=False))) is None
 
 
 def test_armed_refuses_once_price_is_already_through_the_level():
     """Then it is not armed, it has triggered - and that is the other panel."""
-    assert evaluate(BY_ID["d_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_Reclaim(trigger=95.0, armed=True))) is None
 
 
@@ -1138,7 +1225,7 @@ def test_a_completed_llcrc_refuses_while_price_is_under_the_level():
 
 def test_no_live_setup_refuses():
     assert evaluate(BY_ID["d_bull_llcrc"], _llcrc_view(None)) is None
-    assert evaluate(BY_ID["d_bull_llcrc_armed"], _llcrc_view(None)) is None
+    assert evaluate(ARMED_LLCRC, _llcrc_view(None)) is None
 
 
 def test_the_reclaim_level_wins_the_row_even_when_an_sma_is_higher():
@@ -1148,7 +1235,7 @@ def test_the_reclaim_level_wins_the_row_even_when_an_sma_is_higher():
     the generic barrier logic would report the average and bury the reclaim
     level - the one number these panels exist to show.
     """
-    hit = evaluate(BY_ID["d_bull_llcrc_full"],
+    hit = evaluate(FULL_LLCRC,
                    _llcrc_view(_Reclaim(trigger=82.0, triggered_here=True),
                                smas={20: 90.0, 50: 85.0, 200: 99.0}))
     assert hit is not None
@@ -1161,7 +1248,7 @@ def test_the_reclaim_level_wins_the_row_even_when_an_sma_is_higher():
     {"cprs": {DAILY: LOW_CPR, WEEKLY: LOW_CPR, MONTHLY: HIGH_CPR}},
 ])
 def test_the_stack_variant_still_applies_the_stack(kw):
-    assert evaluate(BY_ID["d_bull_llcrc_full"],
+    assert evaluate(FULL_LLCRC,
                     _llcrc_view(_Reclaim(triggered_here=True), **kw)) is None
 
 
@@ -1182,16 +1269,19 @@ def test_a_scanner_that_does_not_ask_ignores_the_reclaim_entirely():
     assert hit is not None and hit.barrier_name == "SMA20"
 
 
-def test_four_llcrc_scanners_on_each_board_all_long_and_closed():
+def test_one_llcrc_scanner_on_each_board_long_closed_and_unconditioned():
+    """One panel per board, down from four. The armed state and the two stack
+    variants were removed on request; what is left asks about the pattern and
+    nothing else, so an unmet CPR or average must not suppress it."""
     for timeframe in (HOURLY, DAILY, WEEKLY):
         found = [s for s in for_timeframe(timeframe) if s.llcrc]
-        assert len(found) == 4, timeframe
-        assert {s.llcrc for s in found} == {"triggered", "armed"}
-        for s in found:
-            assert s.side is Side.LONG
-            assert s.mode is Mode.CLOSED
-        # Two plain, two with the stack.
-        assert len([s for s in found if s.above_cprs]) == 2
+        assert len(found) == 1, timeframe
+        only, = found
+        assert only.llcrc == llcrc_mod.TRIGGERED
+        assert only.side is Side.LONG
+        assert only.mode is Mode.CLOSED
+        assert not (only.above_cprs or only.above_smas), \
+            "the plain variant carries no stack"
 
 
 def test_the_forex_board_has_no_llcrc_scanner():
@@ -1230,28 +1320,34 @@ def _fired_reclaim(**kw):
     return _Reclaim(trigger=95.0, triggered_here=True, **kw)
 
 
-@pytest.mark.parametrize("sid,make", [("h_bull_llcrc", _fired_reclaim),
-                                      ("h_bull_llcrc_armed", _armed_reclaim),
-                                      ("d_bull_llcrc", _fired_reclaim),
-                                      ("w_bull_llcrc_armed", _armed_reclaim)])
-def test_a_token_breach_does_not_count_as_a_reclaim(sid, make):
+def _llcrc_scanners():
+    return [(BY_ID["h_bull_llcrc"], _fired_reclaim),
+            (BY_ID["d_bull_llcrc"], _fired_reclaim),
+            (BY_ID["w_bull_llcrc"], _fired_reclaim),
+            (ARMED_LLCRC, _armed_reclaim),
+            (FULL_LLCRC, _fired_reclaim)]
+
+
+@pytest.mark.parametrize("scanner,make", _llcrc_scanners(),
+                         ids=lambda v: getattr(v, "id", ""))
+def test_a_token_breach_does_not_count_as_a_reclaim(scanner, make):
     """0.067% is the real number that prompted this."""
-    assert evaluate(BY_ID[sid], _llcrc_view(make(breach_pct=0.067))) is None
+    assert evaluate(scanner, _llcrc_view(make(breach_pct=0.067))) is None
 
 
-@pytest.mark.parametrize("sid,make", [("h_bull_llcrc", _fired_reclaim),
-                                      ("h_bull_llcrc_armed", _armed_reclaim)])
-def test_a_clear_breach_still_fires(sid, make):
-    assert evaluate(BY_ID[sid], _llcrc_view(make(breach_pct=1.5))) is not None
+@pytest.mark.parametrize("scanner,make", _llcrc_scanners(),
+                         ids=lambda v: getattr(v, "id", ""))
+def test_a_clear_breach_still_fires(scanner, make):
+    assert evaluate(scanner, _llcrc_view(make(breach_pct=1.5))) is not None
 
 
 def test_the_breach_threshold_is_inclusive_at_its_boundary():
     """A breach exactly ON the threshold has cleared it. `<` rather than `<=`,
     matching every other threshold in this registry."""
     at = registry.MIN_BREACH_PCT
-    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_armed_reclaim(breach_pct=at))) is not None
-    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_armed_reclaim(breach_pct=at - 0.001))) is None
 
 
@@ -1259,7 +1355,7 @@ def test_a_gap_open_lower_low_candle_is_refused():
     """When a session gaps down, its first bar often opens at its high and sells
     off - so the "high" being reclaimed is a price nothing traded through. 43%
     of armed hourly setups mark a 09:15 bar and 13% have high == open."""
-    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_armed_reclaim(breach_pct=2.0,
                                        ll_traded_above_open=False))) is None
 
@@ -1267,20 +1363,20 @@ def test_a_gap_open_lower_low_candle_is_refused():
 def test_both_conditions_are_required_not_either():
     """A wide breach does not excuse a gap-open candle, and a real candle does
     not excuse a token breach."""
-    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_armed_reclaim(breach_pct=5.0,
                                        ll_traded_above_open=False))) is None
-    assert evaluate(BY_ID["h_bull_llcrc_armed"],
+    assert evaluate(ARMED_LLCRC,
                     _llcrc_view(_armed_reclaim(breach_pct=0.05,
                                        ll_traded_above_open=True))) is None
 
 
 def test_every_llcrc_scanner_carries_both_conditions():
-    """Asserted over the registry, because the four variants are generated from
-    one comprehension and a fifth added later must inherit the rule rather than
+    """Asserted over the registry, because the panels are generated from one
+    comprehension and a variant added later must inherit the rule rather than
     remember it."""
     found = [s for s in SCANNERS if s.llcrc]
-    assert len(found) == 12, "three boards x four variants"
+    assert len(found) == 3, "one per board"
     for s in found:
         assert s.min_breach_pct == registry.MIN_BREACH_PCT, s.id
         assert s.require_ll_upper_wick is True, s.id

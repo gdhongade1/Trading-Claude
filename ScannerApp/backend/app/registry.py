@@ -803,7 +803,6 @@ STACK = (20, 50, 200)
 # Groups, so the UI sections match the list these came from.
 G_FULL = "Full stack"
 G_BAND = "Band"
-G_UNDER = "Short of the monthly"
 # Two groups, not one. These shared a heading until the narrow CPR fix showed
 # why that was the problem: a CPR's width says where the close landed, and a
 # squeeze measures a cluster of five levels. Naming them separately keeps each
@@ -820,7 +819,7 @@ NARROW_RANGE_RANK = 0.20
 G_DOW = "Dow reversal"
 
 SCANNERS: tuple[Scanner, ...] = (
-    # --- 1. the full stack, both sides, closed and about to close --------- #
+    # --- 1. the full stack, both sides ------------------------------------ #
     Scanner(
         id="h_bull_full",
         timeframe=HOURLY, side=Side.LONG, group=G_FULL,
@@ -832,22 +831,6 @@ SCANNERS: tuple[Scanner, ...] = (
         timeframe=HOURLY, side=Side.SHORT, group=G_FULL,
         label="Closed below daily, weekly and monthly CPR and below 20/50/200 SMA",
         below_cprs=ALL_CPRS, below_smas=STACK),
-
-    Scanner(
-        id="h_bull_full_atc",
-        timeframe=HOURLY, side=Side.LONG, group=G_FULL,
-        label="About to close above daily, weekly and monthly CPR and "
-              "above 20/50/200 SMA",
-        above_cprs=ALL_CPRS, above_smas=STACK,
-        mode=Mode.ABOUT_TO_CLOSE),
-
-    Scanner(
-        id="h_bear_full_atc",
-        timeframe=HOURLY, side=Side.SHORT, group=G_FULL,
-        label="About to close below daily, weekly and monthly CPR and "
-              "below 20/50/200 SMA",
-        below_cprs=ALL_CPRS, below_smas=STACK,
-        mode=Mode.ABOUT_TO_CLOSE),
 
     # --- 2. the band: fast averages cleared, the slow one not ------------- #
     # Deliberately no CPR condition - the requested line asks only about the
@@ -866,29 +849,24 @@ SCANNERS: tuple[Scanner, ...] = (
         label="Closed below 20 and 50 SMA but still above the 200",
         below_smas=(20, 50), above_smas=(200,)),
 
-    # --- 3. past the weekly, short of the monthly ------------------------- #
-    # The room-to-run case: everything weekly is cleared but the monthly CPR is
-    # still ahead, so the move has a defined level left to travel to. The
-    # backtest found the monthly CPR works as a TARGET (gated mth_r2 went from
-    # -0.002 to +0.353 once price was actually below it) while gating entries
-    # on it bought nothing - which is precisely what this scanner expresses.
+    # The rung below, and the only band scanner that also asks about a CPR.
+    # Price has cleared the fast average and the weekly level but neither of
+    # the slow averages: early in a turn rather than mid-trend, which is a
+    # different proposition from the pair above and is why both are kept on
+    # this board.
     Scanner(
-        id="h_bull_undermonth",
-        timeframe=HOURLY, side=Side.LONG, group=G_UNDER,
-        label="Closed above daily and weekly CPR and 20/50/200 SMA, but still "
-              "below the monthly CPR",
-        above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
-        above_smas=STACK),
+        id="h_bull_above20_weekly",
+        timeframe=HOURLY, side=Side.LONG, group=G_BAND,
+        label="Closed above 20 SMA and weekly CPR and still below 50 and 200",
+        above_cprs=(WEEKLY,), above_smas=(20,), below_smas=(50, 200)),
 
     Scanner(
-        id="h_bear_overmonth",
-        timeframe=HOURLY, side=Side.SHORT, group=G_UNDER,
-        label="Closed below daily and weekly CPR and 20/50/200 SMA, but still "
-              "above the monthly CPR",
-        below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
-        below_smas=STACK),
+        id="h_bear_below20_weekly",
+        timeframe=HOURLY, side=Side.SHORT, group=G_BAND,
+        label="Closed below 20 SMA and weekly CPR and still above 50 and 200",
+        below_cprs=(WEEKLY,), below_smas=(20,), above_smas=(50, 200)),
 
-    # --- 4. narrow CPR and squeeze: direction-free, listed once ---------- #
+    # --- 3. narrow CPR and squeeze: direction-free, listed once ---------- #
     Scanner(
         id="h_narrow_weekly_cpr",
         timeframe=HOURLY, side=Side.NEUTRAL, group=G_NARROW_CPR,
@@ -945,47 +923,22 @@ DAILY_SCANNERS: tuple[Scanner, ...] = (
               "20/50/200 daily SMA",
         below_cprs=ALL_CPRS, below_smas=STACK),
 
+    # The daily board's only band scanner, and the monthly CPR is its level for
+    # the same reason the narrow-CPR and squeeze pairings use it: the level
+    # worth measuring a daily close against is the one a timeframe above.
     Scanner(
-        id="d_bull_full_atc",
-        timeframe=DAILY, side=Side.LONG, group=G_FULL,
-        label="Today's candle about to close above daily, weekly and monthly "
-              "CPR and above 20/50/200 daily SMA",
-        above_cprs=ALL_CPRS, above_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
-
-    Scanner(
-        id="d_bear_full_atc",
-        timeframe=DAILY, side=Side.SHORT, group=G_FULL,
-        label="Today's candle about to close below daily, weekly and monthly "
-              "CPR and below 20/50/200 daily SMA",
-        below_cprs=ALL_CPRS, below_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
-
-    Scanner(
-        id="d_bull_below200",
+        id="d_bull_above20_monthly",
         timeframe=DAILY, side=Side.LONG, group=G_BAND,
-        label="Daily close above the 20 and 50 daily SMA but still below the 200",
-        above_smas=(20, 50), below_smas=(200,)),
+        label="Daily close above the 20 daily SMA and the monthly CPR, still "
+              "below the 50 and 200",
+        above_cprs=(MONTHLY,), above_smas=(20,), below_smas=(50, 200)),
 
     Scanner(
-        id="d_bear_above200",
+        id="d_bear_below20_monthly",
         timeframe=DAILY, side=Side.SHORT, group=G_BAND,
-        label="Daily close below the 20 and 50 daily SMA but still above the 200",
-        below_smas=(20, 50), above_smas=(200,)),
-
-    Scanner(
-        id="d_bull_undermonth",
-        timeframe=DAILY, side=Side.LONG, group=G_UNDER,
-        label="Daily close above daily and weekly CPR and 20/50/200 daily SMA, "
-              "but still short of the monthly CPR",
-        above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
-        above_smas=STACK),
-
-    Scanner(
-        id="d_bear_overmonth",
-        timeframe=DAILY, side=Side.SHORT, group=G_UNDER,
-        label="Daily close below daily and weekly CPR and 20/50/200 daily SMA, "
-              "but still short of the monthly CPR",
-        below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
-        below_smas=STACK),
+        label="Daily close below the 20 daily SMA and the monthly CPR, still "
+              "above the 50 and 200",
+        below_cprs=(MONTHLY,), below_smas=(20,), above_smas=(50, 200)),
 
     Scanner(
         id="d_narrow_monthly_cpr",
@@ -1048,20 +1001,6 @@ WEEKLY_SCANNERS: tuple[Scanner, ...] = (
               "20/50/200 weekly SMA",
         below_cprs=ALL_CPRS, below_smas=STACK),
 
-    Scanner(
-        id="w_bull_full_atc",
-        timeframe=WEEKLY, side=Side.LONG, group=G_FULL,
-        label="This week's candle about to close above daily, weekly and "
-              "monthly CPR and above 20/50/200 weekly SMA",
-        above_cprs=ALL_CPRS, above_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
-
-    Scanner(
-        id="w_bear_full_atc",
-        timeframe=WEEKLY, side=Side.SHORT, group=G_FULL,
-        label="This week's candle about to close below daily, weekly and "
-              "monthly CPR and below 20/50/200 weekly SMA",
-        below_cprs=ALL_CPRS, below_smas=STACK, mode=Mode.ABOUT_TO_CLOSE),
-
     # Rung one: reclaimed the fast average, the medium one still overhead.
     Scanner(
         id="w_bull_below50",
@@ -1087,22 +1026,6 @@ WEEKLY_SCANNERS: tuple[Scanner, ...] = (
         timeframe=WEEKLY, side=Side.SHORT, group=G_BAND_SLOW,
         label="Weekly close below the 50 weekly SMA but still above the 200",
         below_smas=(50,), above_smas=(200,)),
-
-    Scanner(
-        id="w_bull_undermonth",
-        timeframe=WEEKLY, side=Side.LONG, group=G_UNDER,
-        label="Weekly close above daily and weekly CPR and 20/50/200 weekly "
-              "SMA, but still short of the monthly CPR",
-        above_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
-        above_smas=STACK),
-
-    Scanner(
-        id="w_bear_overmonth",
-        timeframe=WEEKLY, side=Side.SHORT, group=G_UNDER,
-        label="Weekly close below daily and weekly CPR and 20/50/200 weekly "
-              "SMA, but still short of the monthly CPR",
-        below_cprs=(DAILY, WEEKLY), short_of_cprs=(MONTHLY,),
-        below_smas=STACK),
 
     Scanner(
         id="w_squeeze",
@@ -1269,71 +1192,47 @@ SWING_SCANNERS: tuple[Scanner, ...] = (
 # summary table records the 15m variants as not working. Treat those two as
 # watchlists.
 #
-# ### The stack-filtered pair is RARE, and that is structural
+# ### One variant per board, not four
 #
-# Measured over the full daily history of all 497 symbols:
+# There were four: triggered, armed, and each of those filtered by the full
+# CPR/SMA stack. Three of them have been withdrawn on request, and the numbers
+# measured while they existed say why none of them earned the screen space:
 #
-#     triggered         2652 occurrences, 94 of them above the whole stack (3.5%)
-#     armed (retested) 10892 occurrences,  4 of them above the whole stack (0.04%)
+#   armed            the retest is in but the trigger close has not happened.
+#                    On the hourly board this list was dominated by noise -
+#                    median breach of the lower low's high 0.565%, bottom
+#                    quartile under 0.230%, and 43% of them marking a 09:15
+#                    session-open bar as the pivot. See `min_breach_pct`.
+#   _full            the stack filter. 2,652 triggered occurrences over the full
+#                    daily history of 497 symbols, 94 of them above the whole
+#                    stack - 3.5%, about seven a year.
+#   _full_armed      10,892 armed occurrences, FOUR above the stack. 0.04%.
 #
-# The cause is not a bug, it is the two conditions pulling opposite ways. The
-# engine needs `SwingStructureTrend` to confirm a DOWNTREND — three consecutive
-# lower highs and lower lows — before it will arm a long, and a name in that
-# condition is nearly always below its own moving averages. Requiring it to be
-# above all three CPRs and all three SMAs asks for the reversal and the trend
-# to be true at once.
+# The last two were never a bug, they were two conditions pulling opposite ways:
+# the engine needs `SwingStructureTrend` to confirm a DOWNTREND before it will
+# arm a long, and a name in that condition is nearly always below its own
+# averages. Asking it to also be above all three CPRs and all three SMAs asks
+# for the reversal and the trend to be true at once.
 #
-# `_full` still fires about seven times a year across the universe, which is a
-# real if thin list. `_full_armed` fired four times in fourteen years and is
-# empty for practical purposes: an armed setup sits BELOW its trigger level by
-# definition, so the whole stack would have to sit under the retest low. Both
-# are kept because both were asked for, and the numbers above are recorded here
-# so an empty panel reads as "this is a rare shape" rather than "the scan is
-# broken".
+# What is left is the one list with a measurement behind it: the completed
+# reclaim.
 G_LLCRC = "LL reclaim (LL CRC)"
-G_LLCRC_STACK = "LL CRC + CPR + MA"
 
 _LLCRC_BOARDS = ((HOURLY, "h", "hourly"), (DAILY, "d", "daily"),
                  (WEEKLY, "w", "weekly"))
 
 LLCRC_SCANNERS: tuple[Scanner, ...] = tuple(
-    scanner
+    Scanner(
+        id=f"{prefix}_bull_llcrc",
+        timeframe=board, side=Side.LONG, group=G_LLCRC,
+        label=f"LL CRC complete - {word} close back through the lower-low "
+              f"candle's high after retesting it",
+        llcrc=llcrc.TRIGGERED)
     for board, prefix, word in _LLCRC_BOARDS
-    for scanner in (
-        Scanner(
-            id=f"{prefix}_bull_llcrc",
-            timeframe=board, side=Side.LONG, group=G_LLCRC,
-            label=f"LL CRC complete - {word} close back through the lower-low "
-                  f"candle's high after retesting it",
-            llcrc=llcrc.TRIGGERED),
-
-        Scanner(
-            id=f"{prefix}_bull_llcrc_armed",
-            timeframe=board, side=Side.LONG, group=G_LLCRC,
-            label=f"LL CRC armed - retested the lower-low candle's high on the "
-                  f"{word} chart, awaiting the close through it",
-            llcrc=llcrc.ARMED),
-
-        Scanner(
-            id=f"{prefix}_bull_llcrc_full",
-            timeframe=board, side=Side.LONG, group=G_LLCRC_STACK,
-            label=f"LL CRC complete on the {word} chart, with the close above "
-                  f"daily, weekly and monthly CPR and 20/50/200 {word} SMA",
-            llcrc=llcrc.TRIGGERED,
-            above_cprs=ALL_CPRS, above_smas=STACK),
-
-        Scanner(
-            id=f"{prefix}_bull_llcrc_full_armed",
-            timeframe=board, side=Side.LONG, group=G_LLCRC_STACK,
-            label=f"LL CRC armed on the {word} chart, with the close above "
-                  f"daily, weekly and monthly CPR and 20/50/200 {word} SMA",
-            llcrc=llcrc.ARMED,
-            above_cprs=ALL_CPRS, above_smas=STACK),
-    )
 )
 
 # The reclaim has to be a real one. Applied as a rule over the generated tuple
-# rather than typed into four constructors, so an LL CRC scanner added later
+# rather than typed into each constructor, so an LL CRC scanner added later
 # cannot ship without it - the same shape as `FRESH_SESSIONS` below.
 #
 # 0.30% clears roughly the bottom quartile of hourly armed setups and about 8%

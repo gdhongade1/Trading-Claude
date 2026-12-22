@@ -65,7 +65,7 @@ def _store_run(service, *, status=OK, hits=(), minute=10) -> int:
 def test_scanners_lists_the_registry(client):
     body = client.get("/api/scanners").json()
     ids = {s["id"] for s in body["scanners"]}
-    assert {"h_bull_full", "h_bull_below200", "h_bull_full_atc",
+    assert {"h_bull_full", "h_bull_below200", "h_bull_above20_weekly",
             "h_bear_full"} <= ids
 
 
@@ -95,9 +95,9 @@ def test_a_reclaim_panel_says_how_far_the_high_must_be_cleared(client):
     """The panel prints these. Without them "closed through its high" reads as
     satisfied by a single tick, which is exactly the row that was reported."""
     by_id = {s["id"]: s for s in client.get("/api/scanners").json()["scanners"]}
-    armed = by_id["h_bull_llcrc_armed"]
-    assert armed["min_breach_pct"] > 0
-    assert armed["require_ll_upper_wick"] is True
+    reclaim = by_id["h_bull_llcrc"]
+    assert reclaim["min_breach_pct"] > 0
+    assert reclaim["require_ll_upper_wick"] is True
     # A scanner that asks nothing of reclaims reports the inert defaults rather
     # than omitting the keys, so the UI can test them without a guard.
     assert by_id["h_bull_full"]["min_breach_pct"] == 0
@@ -278,6 +278,42 @@ def test_the_offered_universes_are_all_inside_what_is_scanned():
             f"scanned union")
 
 
+def test_all_is_the_union_of_the_other_offered_lists():
+    """"All" is the UNFILTERED view of what the board already scans, not a
+    sixth index. Resolved from `offered()` rather than written into CPR's
+    universe.yaml, so the two definitions cannot drift apart and leave rows
+    hidden behind a button labelled "All" - which is the only way this tab
+    could lie."""
+    others = [n for n in config.offered() if n != config.ALL]
+    union: set[str] = set()
+    for name in others:
+        union |= set(config.universe(name))
+    assert set(config.universe(config.ALL)) == union
+    assert set(config.scan_universe()) == union
+
+
+def test_all_contributes_nothing_to_the_union_it_is_made_of():
+    """`scan_universe` iterates `offered()`, which now contains "all". Without
+    the skip that is unbounded recursion rather than a wrong number, so this
+    test passing at all is most of the assertion."""
+    assert config.ALL in config.offered()
+    assert len(config.scan_universe()) > 0
+
+
+def test_all_is_the_tab_the_board_opens_on():
+    """Asked for as the default so a tick's rows are not hidden behind a
+    filter on first look."""
+    assert config.settings().universe == config.ALL
+
+
+def test_offering_only_all_is_a_configuration_error():
+    """On its own the union is empty, so the board would scan nothing while
+    looking configured - the quiet failure `check()` exists to catch."""
+    from dataclasses import replace as _replace
+    broken = _replace(config.settings(), universe_offer=(config.ALL,))
+    assert any("universe.offer" in line for line in broken.check())
+
+
 def test_the_nifty_tiers_nest_inside_each_other():
     """Not a config test - a property of the OUTPUT the user will check.
     Nifty 50's list must be a subset of Nifty 100's, and so on up."""
@@ -300,6 +336,10 @@ def test_the_filter_keeps_only_names_in_the_chosen_universe(client, service):
 
     assert symbols("fno") == {"RELIANCE", "NMDC"}
     assert symbols("nifty50") == {"RELIANCE"}
+    # The end-to-end path for the synthetic universe: `service.members("all")`
+    # has to resolve through `config.universe` to the scanned union, not raise
+    # on a name CPR's universe.yaml has never heard of.
+    assert symbols("all") == {"RELIANCE", "NMDC"}
 
 
 def test_the_board_says_which_universe_it_filtered_to(client, service):
