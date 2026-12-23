@@ -144,14 +144,27 @@ terminal:
   enabled: true
   name: "tradingcharts"
   url: "https://tradingcharts.co/terminal"
-  # The deep-link, EMPTY on purpose. tradingcharts keeps the selected
-  # instrument in app state rather than in the URL - confirmed by watching the
-  # address bar while switching symbols - so there is no parameter to set and
-  # the button cannot preselect the name. It opens the terminal and copies the
-  # symbol to the clipboard instead.
+  # The deep-link. This was empty for one commit, on the strength of watching
+  # the address bar while switching instruments and seeing it never change.
+  # That was the wrong test: the terminal does not WRITE the symbol into the
+  # URL, but it does READ one on load, and a plain NSE ticker is resolved
+  # against its own symbol search. Checked against the live site, not just
+  # its bundle - `?symbol=RELIANCE&interval=60` loads "RELIANCE - 60 - NSE".
   #
-  # If they ever add one, put its name here (e.g. "symbol") and the button
-  # starts deep-linking with no code change: the frontend appends
-  # `?<symbol_param>=SYMBOL` when this is set and falls back to the clipboard
-  # when it is not.
-  symbol_param: ""
+  # Clear this and the button falls back to opening the bare URL and copying
+  # the symbol to the clipboard, which is what it used to do.
+  symbol_param: "symbol"
+  # And the timeframe, so the chart you left is the chart you arrive at.
+  # Keys are OUR board ids; values are the terminal's codes. It accepts
+  # 5S 15S 30S 1 2 3 4 5 10 15 20 25 30 45 60 75 120 125 180 240 D 1D 2D 3D
+  # W 1W M 1M 3M 6M 12M, and silently ignores anything else - a wrong value
+  # here costs you the terminal's default timeframe, not an error.
+  #
+  # No `forex` entry: this terminal is Indian cash equity through Dhan, and
+  # a currency pair would not resolve. The button still opens, on the
+  # terminal's own last instrument.
+  interval_param: "interval"
+  intervals:
+    hourly: "60"
+    daily: "1D"
+    weekly: "1W"

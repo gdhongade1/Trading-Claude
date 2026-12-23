@@ -19,21 +19,30 @@
  *
  * ### Colour
  *
- * Picked with the `dataviz` skill's validator rather than by eye, against this
- * app's `#0f1115` surface and its existing candle green/red:
+ * **The hues here were specified, not chosen** — green / red / black for the
+ * 20 / 50 / 200 SMA, yellow for the weekly CPR and purple for the monthly.
+ * What was computed, with the `dataviz` validator against this chart's
+ * `#ffffff` surface, is the exact step of each one, and the two slots nobody
+ * named:
  *
- *  - **SMAs are a single blue ramp, not three hues.** 20 / 50 / 200 is an
- *    ORDERED family, so it takes a sequential encoding. `#3d7fd9 → #6fa6f0 →
- *    #a8cdf8` passes monotone-lightness, step-gap, single-hue and
- *    light-end-contrast (4.71:1).
- *  - **CPR bands are one amber**, separated from each other by dash rather
- *    than hue, and directly labelled. Three more hues could not be found that
- *    clear both candle colours: aqua collides with the candle green (ΔE 5.8,
- *    normal vision) and orange with the candle red (ΔE 8.4).
- *  - **Up candles are hollow.** Red/green alone is ΔE 3.7 under deuteranopia —
- *    the one pair the validator still fails, and it is the app's pre-existing
- *    token pair. Fill is the secondary encoding that makes direction readable
- *    without colour.
+ *  - **The daily CPR is blue `#1f6fd0`** — the only CPR timeframe left
+ *    unspecified, and the remaining hue that clears all five others.
+ *  - **The candles are lightened** to `#5cb98a` / `#ea8b93`. They have to be:
+ *    SMA20 is green and SMA50 is red, so saturated candles would be the same
+ *    two hues as two of the lines. At these steps every line↔candle pair is
+ *    ≥ 21 ΔE in normal vision, which is what makes a line readable where it
+ *    crosses a body.
+ *  - **Two checks still FAIL, both knowingly.** Candle up↔down is ΔE 3.1
+ *    under deuteranopia, and SMA20↔SMA50 is 5.8 — that is red-vs-green, which
+ *    is the request. Both carry a secondary encoding instead: up candles are
+ *    hollow, and the SMAs are ordered by line width (20 thin → 200 thick) as
+ *    well as named in the legend and on the price axis.
+ *  - **Black fails the chroma floor by construction.** It is achromatic, so
+ *    the check does not apply to it; on white it is the most separable ink
+ *    available and it was asked for.
+ *
+ * Within one CPR, colour carries the timeframe, so **dash carries the edge**:
+ * TC and BC solid, the pivot dashed between them.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -50,27 +59,41 @@ import {
 import type { ChartData, ScannerPanel, Row } from "./api";
 import { fetchChart } from "./api";
 
-// Validated: ordinal ramp, monotone lightness, 4.71:1 at the dark end.
-const SMA_RAMP: Record<number, string> = {
-  200: "#3d7fd9",
-  50: "#6fa6f0",
-  20: "#a8cdf8",
+// Asked for: 20 green, 50 red, 200 black. Width is the second encoding, and
+// it is ordinal like the periods are — a thicker line is a slower average.
+const SMA_COLOUR: Record<number, string> = {
+  20: "#0e7a38",
+  50: "#c81e2b",
+  200: "#111111",
 };
-const CPR_HUE = "#d28e05";
-// Dash carries the timeframe, since one hue carries "this is a CPR".
-const CPR_DASH: Record<string, LineStyle> = {
-  "1d": LineStyle.Dotted,
-  "1wk": LineStyle.Dashed,
-  "1mo": LineStyle.Solid,
+const SMA_WIDTH: Record<number, 1 | 2 | 3> = { 20: 1, 50: 2, 200: 3 };
+
+// Asked for: weekly yellow, monthly purple. Daily is the one left open, and
+// blue is the hue that clears the other five.
+const CPR_COLOUR: Record<string, string> = {
+  "1d": "#1f6fd0",
+  "1wk": "#bd8a00",
+  "1mo": "#9426ab",
 };
 const CPR_NAME: Record<string, string> = {
   "1d": "daily", "1wk": "weekly", "1mo": "monthly",
 };
+// Colour already says which timeframe, so dash is free to say which edge.
+// The pivot sits between TC and BC, so dashing it keeps the band's two
+// tested edges reading as a pair.
+const EDGES = [
+  { key: "tc", style: LineStyle.Solid, label: "TC" },
+  { key: "pivot", style: LineStyle.Dashed, label: "P" },
+  { key: "bc", style: LineStyle.Solid, label: "BC" },
+] as const;
 
-const UP = "#38b26b";
-const DOWN = "#e05260";
-const GRID = "#262b36";
-const TEXT = "#8b93a5";
+// Lightened for the white surface AND to stay clear of the green/red SMAs —
+// see the note above. Up candles stay hollow.
+const UP = "#5cb98a";
+const DOWN = "#ea8b93";
+const SURFACE = "#ffffff";
+const GRID = "#e8ebf0";
+const TEXT = "#4a5160";
 
 /** Which CPRs this scanner actually tested — see the note above. */
 function cprsNamed(panel: ScannerPanel): string[] {
@@ -105,7 +128,7 @@ export default function Chart(
 
     const chart: IChartApi = createChart(box.current, {
       height: 340,
-      layout: { background: { color: "transparent" }, textColor: TEXT,
+      layout: { background: { color: SURFACE }, textColor: TEXT,
                 fontSize: 11 },
       grid: { vertLines: { color: GRID }, horzLines: { color: GRID } },
       rightPriceScale: { borderColor: GRID },
@@ -118,6 +141,8 @@ export default function Chart(
     // red/green pair, which is the one thing the palette validator fails.
     const candles: ISeriesApi<"Candlestick"> = chart.addSeries(
       CandlestickSeries, {
+        // Transparent, not white: a line crossing an up-body stays visible
+        // through it, which on a 12-series chart matters more than the body.
         upColor: "rgba(0,0,0,0)", downColor: DOWN,
         borderUpColor: UP, borderDownColor: DOWN,
         wickUpColor: UP, wickDownColor: DOWN,
@@ -130,31 +155,41 @@ export default function Chart(
     // point rather than plotting a zero is the same refusal the scanners
     // make, carried through to the picture.
     for (const [period, values] of Object.entries(data.smas)) {
-      const colour = SMA_RAMP[Number(period)] ?? SMA_RAMP[20];
       const line = chart.addSeries(LineSeries, {
-        color: colour, lineWidth: 2, title: `SMA${period}`,
+        color: SMA_COLOUR[Number(period)] ?? SMA_COLOUR[20],
+        lineWidth: SMA_WIDTH[Number(period)] ?? 2,
+        title: `SMA${period}`,
         priceLineVisible: false, lastValueVisible: true,
       });
       line.setData(data.bars.flatMap((b, i) =>
         values[i] == null ? [] : [{ time: b.t as UTCTimestamp, value: values[i]! }]));
     }
 
-    // Only the CPRs this scanner tested. Two lines per band — v5 has no band
-    // series — and the CPR only moves at period boundaries, so a plain line
-    // already renders as the staircase it is.
+    // Only the CPRs this scanner tested. Three lines per band — TC, pivot,
+    // BC; v5 has no band series — and the CPR only moves at period
+    // boundaries, so a plain line already renders as the staircase it is.
+    //
+    // Only TC takes a price-axis label, and `title` is cleared on the other
+    // two rather than just `lastValueVisible` — a titled series labels the
+    // axis either way. Measured: with all nine titled, the axis showed nine
+    // CPR tags and pushed the three SMAs and the barrier into a pile. The
+    // other edges are identified by position (TC on top, BC below, pivot
+    // dashed between) and by the crosshair.
     for (const interval of cprsNamed(panel)) {
       const values = data.cprs[interval];
       if (!values) continue;
-      for (const edge of ["tc", "bc"] as const) {
+      const colour = CPR_COLOUR[interval] ?? CPR_COLOUR["1d"];
+      for (const edge of EDGES) {
         const line = chart.addSeries(LineSeries, {
-          color: CPR_HUE, lineWidth: 1,
-          lineStyle: CPR_DASH[interval] ?? LineStyle.Solid,
-          title: edge === "tc" ? `${CPR_NAME[interval] ?? interval} CPR` : "",
-          priceLineVisible: false, lastValueVisible: edge === "tc",
+          color: colour, lineWidth: 1, lineStyle: edge.style,
+          title: edge.key === "tc"
+            ? `${CPR_NAME[interval] ?? interval} CPR` : "",
+          priceLineVisible: false, lastValueVisible: edge.key === "tc",
         });
         line.setData(data.bars.flatMap((b, i) => {
           const c = values[i];
-          return c == null ? [] : [{ time: b.t as UTCTimestamp, value: c[edge] }];
+          return c == null
+            ? [] : [{ time: b.t as UTCTimestamp, value: c[edge.key] }];
         }));
       }
     }
@@ -206,16 +241,24 @@ function Legend({ panel, smas }: { panel: ScannerPanel; smas: string[] }) {
     <span className="chart-legend">
       {smas.map((p) => (
         <span key={p} className="key">
-          <i style={{ background: SMA_RAMP[Number(p)] ?? SMA_RAMP[20] }} />
+          {/* Floored at 2px: the chart's 1px SMA20 is legible over candles,
+              but a 1px swatch in 11px text is not. */}
+          <i style={{ background: SMA_COLOUR[Number(p)] ?? SMA_COLOUR[20],
+                      height: Math.max(2, SMA_WIDTH[Number(p)] ?? 2) }} />
           SMA{p}
         </span>
       ))}
       {cprs.map((i) => (
         <span key={i} className="key">
-          <i className={`dash dash-${i}`} style={{ background: CPR_HUE }} />
+          <i style={{ background: CPR_COLOUR[i] ?? CPR_COLOUR["1d"] }} />
           {CPR_NAME[i] ?? i} CPR
         </span>
       ))}
+      {cprs.length > 0 && (
+        // Says the dash code once rather than three times. Without it the
+        // dashed line in the middle of a band has no name.
+        <span className="key note">TC · BC solid, pivot dashed</span>
+      )}
     </span>
   );
 }

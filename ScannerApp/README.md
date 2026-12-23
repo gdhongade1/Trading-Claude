@@ -355,47 +355,92 @@ swing-break panel draws none. A band nobody tested is a band that invites a
 wrong conclusion, so the chart draws `above_cprs` / `below_cprs` /
 `short_of_cprs` / `narrow_cpr` / `squeeze_cpr` and nothing else.
 
-#### The colours were computed, not chosen
+#### A white chart inside a dark app
 
-Run through the `dataviz` validator against this app's `#0f1115` surface and
-its existing candle green/red, rather than picked by eye:
+Deliberate, and the reason the chart's palette is validated against `#ffffff`
+rather than against `--panel`. Candles plus up to twelve overlaid level lines
+is the one place here where ink-on-paper beats the dark surface. `.chart`
+carries its own local text, border and error tokens; nothing outside it
+inherits them, because the app's `--warn` amber and `--short` red were stepped
+for `#0f1115` and are unreadable on white.
 
-- **The SMAs are one blue ramp, not three hues.** 20 / 50 / 200 is an
-  *ordered* family, so it takes a sequential encoding: `#3d7fd9 → #6fa6f0 →
-  #a8cdf8`, which passes monotone-lightness, step-gap, single-hue and
-  light-end contrast (4.71:1).
-- **The CPR bands are one amber**, separated by dash and directly labelled.
-  Three more hues clearing both candle colours could not be found — aqua
-  collides with the candle green (ΔE 5.8, *normal* vision) and orange with the
-  candle red (ΔE 8.4). Both are hard fails.
-- **Up candles are hollow.** Green-vs-red alone is ΔE 3.7 under deuteranopia,
-  the one pair the validator still fails and a pre-existing token pair. Fill
-  is the secondary encoding that makes direction readable without colour.
+#### The hues were specified; the steps were computed
 
-### The Trade button cannot preselect the symbol, and says so
+Green / red / black for the 20 / 50 / 200 SMA and yellow / purple for the
+weekly / monthly CPR were asked for. What the `dataviz` validator decided is
+the exact step of each against `#ffffff`, and the two slots nobody named:
 
-`tradingcharts.co/terminal` keeps the chosen instrument in app state rather
-than in the URL — confirmed by watching the address bar while switching — so
-there is nothing to deep-link with. The button opens the terminal and copies
-the symbol, and tells you it did. Pretending otherwise would open a terminal
-showing whatever was last looked at and read as a broken link.
+- **The daily CPR is blue `#1f6fd0`** — the one CPR timeframe left open, and
+  the remaining hue that clears the other five.
+- **The candles are lightened** to `#5cb98a` / `#ea8b93`. They have to be:
+  SMA20 is green and SMA50 is red, so saturated candles would repeat two of
+  the line hues. At these steps every line↔candle pair is ≥ 21 ΔE in normal
+  vision, which is what lets a line stay readable across a body.
+- **The yellow is `#bd8a00`, not a bright yellow.** Anything lighter fails
+  contrast against white: `#c79100` measured 2.81:1, under the 3:1 floor.
+
+Two checks still **FAIL**, both knowingly, both with a secondary encoding in
+place of the colour:
+
+| Pair | ΔE | Why it stands | Secondary encoding |
+|---|---|---|---|
+| candle up ↔ down | 3.1 deutan | the universal candle problem | up candles are hollow |
+| SMA20 ↔ SMA50 | 5.8 deutan | green-vs-red *is* the request | line width 1 / 2 / 3, legend, axis labels |
+
+Black fails the chroma floor by construction — it is achromatic, so the check
+does not apply, and on white it is the most separable ink there is.
+
+Inside one CPR, colour already carries the timeframe, so **dash carries the
+edge**: TC and BC solid, the pivot dashed between them. Only TC takes a
+price-axis label, and its `title` is cleared on the other two rather than just
+`lastValueVisible` — a titled series labels the axis either way. With all nine
+titled the axis showed nine CPR tags and buried the SMAs and the barrier,
+which are the numbers the row is actually about.
+
+### The Trade button deep-links — the first reading of this was wrong
+
+It now opens `…/terminal?symbol=<TICKER>&interval=<code>`, landing on the same
+name and the same timeframe as the row.
+
+For one commit it did not, and the reason is worth keeping. The conclusion
+"there is no deep-link" came from switching instruments in the terminal and
+watching the address bar never change. **That tested the wrong direction.**
+tradingcharts does not *write* the symbol into the URL as you click around,
+but it does *read* one on load: its bundle parses `?symbol=`, and where the
+value is a plain ticker rather than its internal `EXCH:SEG:ID:TICKER` form it
+resolves the ticker against the datafeed's own symbol search. Checked against
+the live site, not just the bundle — `?symbol=RELIANCE&interval=60` loads
+"RELIANCE · 60 · NSE".
 
 Embedding it in an iframe *is* possible — it sends `frame-ancestors *` and no
-`X-Frame-Options`, and its orders route through Dhan. Not done: without a
-deep-link an embedded terminal is still a terminal you type into, and framing
-a live trading session on `localhost` risks the login breaking on
-third-party-cookie partitioning. A new tab avoids both for no loss.
+`X-Frame-Options`. Still not done: framing a live trading session on
+`localhost` risks the login breaking on third-party-cookie partitioning, and
+with the deep-link working a new tab costs nothing.
 
-The URL, the name, and the (currently empty) `symbol_param` live in
-`settings.yaml` under `terminal:`. Disable it and the button does not render;
-if they ever add a query parameter, setting that one string is the whole
-change.
+Everything the button needs comes from `/api/terminal`, so another broker is a
+`settings.yaml` edit:
+
+```yaml
+terminal:
+  url: "https://tradingcharts.co/terminal"
+  symbol_param: "symbol"
+  interval_param: "interval"
+  intervals: {hourly: "60", daily: "1D", weekly: "1W"}
+```
+
+`intervals` maps *our* board ids to that terminal's codes. No `forex` entry:
+this terminal is Indian cash equity through Dhan and a currency pair would not
+resolve, so that board deep-links nothing and the button opens the bare URL.
+A board missing from the map is a silent downgrade — the symbol still carries,
+only the timeframe falls back — which is why `test_api.py` asserts the three
+equity boards each have one. Clear `symbol_param` and the old behaviour
+returns: open the URL, copy the symbol to the clipboard, and say so.
 
 ## Verification
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 415, no network, frozen clock
+python3 -m pytest -q                 # 418, no network, frozen clock
 python3 -m pytest -m parity -q       # 15, against the real cache (~1m45)
 
 cd ../frontend && npm run build      # typecheck + bundle

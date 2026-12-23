@@ -206,7 +206,19 @@ tbody tr.chart-row > td { padding: 0 8px 10px; }
 /* Full grid width while a chart is open — see the note in App.tsx. */
 .panel.wide { grid-column: 1 / -1; }
 
-.chart { padding-top: 6px; }
+/* The chart is a WHITE card inside the dark app. Deliberate, and the reason
+   the chart's own palette is validated against #ffffff rather than against
+   --panel: candles and six overlaid levels are the one place in this app
+   where ink-on-paper beats the dark surface, and the levels were picked to
+   sit on white. So the card carries its own local text tokens; nothing
+   outside `.chart` inherits them. */
+.chart {
+  background: #fff;
+  color: #1b1f27;
+  border-radius: 7px;
+  padding: 8px 10px 10px;
+  margin-top: 6px;
+}
 .chart-canvas { width: 100%; }
 
 .chart-head {
@@ -217,35 +229,34 @@ tbody tr.chart-row > td { padding: 0 8px 10px; }
   padding: 0 2px 6px;
   font-size: 12px;
 }
-.chart-head .dim { color: var(--dim); }
-.chart-head .warn { color: var(--warn); }
+.chart-head .dim { color: #666e7d; }
+/* Not var(--warn): that amber was chosen against #0f1115 and is unreadable
+   on white. Same role, stepped for this surface. */
+.chart-head .warn { color: #8a5a00; }
 
 .chart-close {
   margin-left: auto;
   background: none;
-  border: 1px solid var(--line);
-  color: var(--dim);
+  border: 1px solid #d6dae2;
+  color: #666e7d;
   border-radius: 5px;
   cursor: pointer;
   padding: 1px 7px;
 }
-.chart-close:hover { color: var(--text); border-color: var(--dim); }
+.chart-close:hover { color: #1b1f27; border-color: #9aa2b1; }
 
 /* A legend is always present above one series: identity must not rest on
-   colour alone. The CPR keys repeat the dash so the key matches the mark. */
-.chart-legend { display: flex; gap: 12px; flex-wrap: wrap; color: var(--dim); }
+   colour alone. Line width repeats the SMA ordering, so the swatch heights
+   are set inline from the same table the series use. */
+.chart-legend { display: flex; gap: 12px; flex-wrap: wrap; color: #666e7d; }
 .chart-legend .key { display: inline-flex; align-items: center; gap: 5px; }
 .chart-legend .key i { width: 14px; height: 2px; border-radius: 1px; }
-.chart-legend .key i.dash-1d {
-  background: none !important;
-  border-top: 2px dotted #d28e05;
-  height: 0;
-}
-.chart-legend .key i.dash-1wk {
-  background: none !important;
-  border-top: 2px dashed #d28e05;
-  height: 0;
-}
+.chart-legend .key.note { font-style: italic; opacity: 0.8; }
+
+/* The error banner is a dark-surface component; inside the white card it
+   needs the light-surface step of the same red. */
+.chart .banner.error { background: #fff3f4; border-color: #f0c2c6; color: #a11420; }
+.chart .empty { color: #666e7d; }
 
 /* --- out to the broker ----------------------------------------------------- */
 

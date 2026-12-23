@@ -126,10 +126,16 @@ export interface TerminalInfo {
   enabled: boolean;
   url: string;
   name: string;
-  /** Empty when the terminal keeps its instrument in app state rather than in
-   *  the URL, which is the case today — the button then copies the symbol
-   *  instead of deep-linking. Set in backend config, never here. */
+  /** The query parameter that carries the ticker — "symbol" for
+   *  tradingcharts. Empty for a terminal that keeps its instrument in app
+   *  state instead; the button then copies the symbol rather than
+   *  deep-linking. Set in backend config, never here. */
   symbol_param: string;
+  /** The query parameter that carries the timeframe, and the map from OUR
+   *  board ids to that terminal's codes. A board with no entry deep-links
+   *  the symbol alone and lands on the terminal's default timeframe. */
+  interval_param: string;
+  intervals: Record<string, string>;
 }
 
 async function get<T>(path: string): Promise<T> {

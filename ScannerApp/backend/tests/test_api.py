@@ -395,3 +395,49 @@ def test_the_universes_endpoint_lists_the_buttons_and_the_default(client,
     assert body["universes"] == list(config.offered())
     assert body["default"] == config.settings().universe
     assert body["scanned"] == len(service.symbols)
+
+
+# --- out to the broker ------------------------------------------------------- #
+#
+# This button shipped once pointing at the terminal's bare URL, because the
+# deep-link was tested by watching the address bar while switching instruments
+# and seeing it never change. That tested the wrong direction: tradingcharts
+# does not WRITE the symbol into the URL, but it does READ one on load. The
+# tests below guard the shape the frontend builds its URL from, so the same
+# mistake has to be made deliberately next time.
+
+def test_the_terminal_route_carries_everything_the_button_needs(client):
+    """The frontend builds the URL; this is the whole vocabulary it gets."""
+    body = client.get("/api/terminal").json()
+    for key in ("enabled", "url", "name", "symbol_param", "interval_param",
+                "intervals"):
+        assert key in body, key
+    assert isinstance(body["intervals"], dict)
+
+
+def test_every_board_the_terminal_can_reach_has_an_interval_code(client):
+    """A board with no code still deep-links the SYMBOL and lands on the
+    terminal's default timeframe, so a missing entry is a silent downgrade
+    rather than a failure. That is exactly why it is asserted here.
+
+    Forex is excluded on purpose: this terminal is Indian cash equity and a
+    currency pair would not resolve at all.
+    """
+    body = client.get("/api/terminal").json()
+    if not body["interval_param"]:
+        pytest.skip("this terminal takes no timeframe")
+    for board in ("hourly", "daily", "weekly"):
+        assert body["intervals"].get(board), (
+            f"no terminal timeframe code for the {board} board - the Trade "
+            f"button will open on whatever timeframe it last showed")
+
+
+def test_a_terminal_with_no_deep_link_is_still_a_valid_answer():
+    """The clipboard fallback is a supported configuration, not a bug state:
+    the next broker may well keep its instrument in app state. An empty
+    `symbol_param` must come back as "" rather than vanish, because the
+    frontend branches on it."""
+    term = config.Terminal(enabled=True, name="x", url="https://example.test")
+    assert term.symbol_param == ""
+    assert term.interval_param == ""
+    assert term.intervals == {}

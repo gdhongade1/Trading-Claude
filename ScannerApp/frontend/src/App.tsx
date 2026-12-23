@@ -351,7 +351,8 @@ function Panel(
                     <td colSpan={5}>
                       <Chart panel={panel} row={h} onClose={() => setOpen("")} />
                       {terminal?.enabled && (
-                        <TradeButton terminal={terminal} symbol={h.symbol} />
+                        <TradeButton terminal={terminal} symbol={h.symbol}
+                                     timeframe={panel.timeframe} />
                       )}
                     </td>
                   </tr>
@@ -366,27 +367,39 @@ function Panel(
 }
 
 /**
- * Out to the broker's terminal.
+ * Out to the broker's terminal, on the same name and the same timeframe.
  *
- * It cannot preselect the symbol. tradingcharts keeps the chosen instrument
- * in app state rather than in the URL — checked by watching the address bar
- * while switching — so there is no parameter to pass. The honest substitute
- * is to copy the symbol and say so, rather than open a terminal showing
- * whatever was last looked at and let it read as a broken deep-link.
+ * This button used to land on whatever instrument the terminal last showed,
+ * because the URL was read as having no deep-link. That read came from
+ * watching the address bar while switching instruments, and it tested the
+ * wrong direction: tradingcharts does not WRITE the symbol into the URL as
+ * you click around, but it does READ one on load. `?symbol=RELIANCE&
+ * interval=60` opens RELIANCE on the 60-minute chart.
  *
- * `symbol_param` comes from backend config and is empty today. Set it there
- * and this starts deep-linking with no change here.
+ * Every part of that — the parameter names, the timeframe codes — comes from
+ * `/api/terminal`, so a different broker is a `settings.yaml` edit. With no
+ * `symbol_param` configured the old behaviour returns: open the bare URL and
+ * put the symbol on the clipboard, saying so rather than looking broken.
  */
 function TradeButton(
-  { terminal, symbol }: { terminal: TerminalInfo; symbol: string },
+  { terminal, symbol, timeframe }:
+  { terminal: TerminalInfo; symbol: string; timeframe: Timeframe },
 ) {
   const [said, setSaid] = useState("");
   const deep = Boolean(terminal.symbol_param);
 
+  function href(): string {
+    if (!deep) return terminal.url;
+    const q = new URLSearchParams();
+    q.set(terminal.symbol_param, symbol);
+    // Absent for a board this terminal has no code for — the forex one. The
+    // symbol still goes; only the timeframe falls back to its default.
+    const code = terminal.intervals?.[timeframe];
+    if (terminal.interval_param && code) q.set(terminal.interval_param, code);
+    return `${terminal.url}${terminal.url.includes("?") ? "&" : "?"}${q}`;
+  }
+
   async function go() {
-    const url = deep
-      ? `${terminal.url}?${terminal.symbol_param}=${encodeURIComponent(symbol)}`
-      : terminal.url;
     if (!deep) {
       try {
         await navigator.clipboard.writeText(symbol);
@@ -397,13 +410,14 @@ function TradeButton(
         setSaid(`Search for ${symbol} in the terminal`);
       }
     }
-    window.open(url, "_blank", "noopener,noreferrer");
+    window.open(href(), "_blank", "noopener,noreferrer");
   }
 
   return (
     <div className="trade">
       <button className="trade-go" onClick={go}>
-        Trade on {terminal.name || "the terminal"} ↗
+        {deep ? `${symbol} on ${terminal.name || "the terminal"} ↗`
+              : `Trade on ${terminal.name || "the terminal"} ↗`}
       </button>
       {said && <span className="trade-said">{said}</span>}
     </div>

@@ -86,19 +86,33 @@ class Terminal:
     the order goes somewhere that can route it. Which somewhere is a setting,
     so pointing at a different broker never means editing TSX.
 
-    `symbol_param` is the deep-link, and it is EMPTY on purpose. The terminal
-    in use keeps the selected instrument in app state rather than in the URL,
-    so there is no query parameter to set and the button cannot preselect the
-    name - it opens the terminal and puts the symbol on the clipboard
-    instead. If that ever changes, setting this string here is the entire
-    change: the frontend appends `?<symbol_param>=SYMBOL` when it is present
-    and does the clipboard fallback when it is not.
+    `symbol_param` is the deep-link. It was empty for one commit because
+    watching tradingcharts' address bar while switching instruments showed no
+    change, and that read was WRONG: the terminal does not WRITE the symbol
+    into the URL as you click around, but it does READ one on load. Its
+    bundle parses `?symbol=`, and when the value is a plain ticker rather
+    than its internal `EXCH:SEG:ID:TICKER` form it resolves the ticker
+    against the datafeed's own symbol search. Verified against the live site,
+    not just the bundle - `?symbol=RELIANCE&interval=60` loads
+    "RELIANCE - 60 - NSE".
+
+    `interval_param` carries the timeframe the same way, through `intervals`,
+    which maps OUR board ids to the terminal's codes. The terminal's accepted
+    set is `5S 15S 30S 1 2 ... 60 75 120 ... D 1D 2D 3D W 1W M 1M 3M 6M 12M`;
+    anything outside it is ignored rather than rejected, so a wrong entry
+    here means the terminal's default timeframe, never an error.
+
+    An absent `symbol_param` still works: the frontend falls back to opening
+    the bare URL and copying the symbol to the clipboard.
     """
 
     enabled: bool = False
     name: str = ""
     url: str = ""
     symbol_param: str = ""
+    interval_param: str = ""
+    # board id -> the terminal's code for that timeframe.
+    intervals: dict[str, str] = field(default_factory=dict)
 
 
 # A universe this app defines, rather than one of CPR's named lists.
@@ -203,6 +217,9 @@ def load(path: Path | None = None) -> Settings:
             name=str(term.get("name", "")),
             url=str(term.get("url", "")),
             symbol_param=str(term.get("symbol_param", "")),
+            interval_param=str(term.get("interval_param", "")),
+            intervals={str(k): str(v)
+                       for k, v in (term.get("intervals") or {}).items()},
         ),
     )
 

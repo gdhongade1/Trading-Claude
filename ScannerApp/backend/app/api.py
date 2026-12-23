@@ -118,14 +118,15 @@ def terminal() -> dict:
     """Where the Trade button points, and whether to show it at all.
 
     Served rather than compiled into the bundle so that pointing at a
-    different broker is a config edit, not a frontend change. `symbol_param`
-    is empty today because tradingcharts.co keeps the instrument in app state
-    and not in the URL; set it and the button starts deep-linking without any
-    code change.
+    different broker is a config edit, not a frontend change - including the
+    deep-link, which is `?symbol=<ticker>&interval=<code>` for tradingcharts
+    and may be anything or nothing for the next one.
     """
     t = config.settings().terminal
     return {"enabled": t.enabled, "url": t.url, "name": t.name,
-            "symbol_param": t.symbol_param}
+            "symbol_param": t.symbol_param,
+            "interval_param": t.interval_param,
+            "intervals": dict(t.intervals)}
 
 
 @router.get("/health")
