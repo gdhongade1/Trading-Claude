@@ -296,12 +296,107 @@ the frontend reads it to decide placement — it simply no longer has a tab name
 after it. Keeping them one type is what would let the distinction quietly
 collapse back.
 
+### A row opens a chart, and the chart is the same arithmetic
+
+Clicking a row expands the candles beneath it, drawn from `/api/chart`.
+
+**The point is that it is not a second opinion.** The row says a name is 4.29%
+past its SMA20; the chart has to show *that* SMA20, or the picture argues with
+the number beside it. So the endpoint computes with the same functions the
+board does — `levels.rolling_sma` and `levels.level_series` — and
+`test_chart.py` asserts the agreement bar for bar rather than taking it on
+trust. Verified live: of the hourly rows whose barrier is an average, 19 of 19
+matched the chart's value at the row's own bar, exactly.
+
+The panel widens to the full grid while a chart is open, and only one row is
+open at a time.
+
+#### `level_series`: the same rule, one pass instead of N
+
+Asking `cprs_in_force` per bar is unusable — `last_completed` rebuilds a
+filtered copy of the whole source series on every call, so the per-bar form is
+quadratic in history length:
+
+| 300-bar daily window, one symbol | |
+|---|---|
+| per-bar `cprs_in_force` | **10,283 ms** |
+| `levels.level_series` | **38 ms** |
+
+A whole chart payload is 38–52 ms per symbol, so it needs no caching layer.
+
+Two things cost real debugging and are now pinned by tests:
+
+- **Period keys, not raw session dates.** The first merge walk compared
+  `src.session < bar.session` and disagreed with `cprs_in_force` on **112 of
+  120** hourly cases — weekly and monthly bars carry the period's start date,
+  so the comparison is wrong at every boundary. The corrected version was
+  checked over 25 symbols on three boards: **59,658 comparisons, zero
+  differences.**
+- **The chart must read what the RUNNER reads, not the settled cache.** Found
+  by looking at the screenshot: the row said SUNPHARMA was judged on
+  2026-12-23 10:15 and the chart ended at 2026-12-22 15:15 — a full session
+  behind, because the settled cache does not carry today and `runner` overlays
+  the live store on top of it. `Service.chart` now builds the same
+  `TickReader`, without fetching: the tick already wrote the live store, so
+  opening a chart costs no network. The test that failed on this now builds
+  its expected view the same way; against the raw cache on both sides it would
+  have passed while the UI was quietly stale.
+
+It also ends where the board ends. Every scanner is `CLOSED` mode, so the
+chart cuts at the last *completed* candle via the same `session.choose` the
+runner uses. Drawing the forming one past it would put a candle on the chart
+that nothing has judged — and invite reading a level cross that has not
+happened.
+
+#### Only the CPRs that scanner named
+
+A full-stack panel draws three bands; the new band rungs draw one; a Dow or
+swing-break panel draws none. A band nobody tested is a band that invites a
+wrong conclusion, so the chart draws `above_cprs` / `below_cprs` /
+`short_of_cprs` / `narrow_cpr` / `squeeze_cpr` and nothing else.
+
+#### The colours were computed, not chosen
+
+Run through the `dataviz` validator against this app's `#0f1115` surface and
+its existing candle green/red, rather than picked by eye:
+
+- **The SMAs are one blue ramp, not three hues.** 20 / 50 / 200 is an
+  *ordered* family, so it takes a sequential encoding: `#3d7fd9 → #6fa6f0 →
+  #a8cdf8`, which passes monotone-lightness, step-gap, single-hue and
+  light-end contrast (4.71:1).
+- **The CPR bands are one amber**, separated by dash and directly labelled.
+  Three more hues clearing both candle colours could not be found — aqua
+  collides with the candle green (ΔE 5.8, *normal* vision) and orange with the
+  candle red (ΔE 8.4). Both are hard fails.
+- **Up candles are hollow.** Green-vs-red alone is ΔE 3.7 under deuteranopia,
+  the one pair the validator still fails and a pre-existing token pair. Fill
+  is the secondary encoding that makes direction readable without colour.
+
+### The Trade button cannot preselect the symbol, and says so
+
+`tradingcharts.co/terminal` keeps the chosen instrument in app state rather
+than in the URL — confirmed by watching the address bar while switching — so
+there is nothing to deep-link with. The button opens the terminal and copies
+the symbol, and tells you it did. Pretending otherwise would open a terminal
+showing whatever was last looked at and read as a broken link.
+
+Embedding it in an iframe *is* possible — it sends `frame-ancestors *` and no
+`X-Frame-Options`, and its orders route through Dhan. Not done: without a
+deep-link an embedded terminal is still a terminal you type into, and framing
+a live trading session on `localhost` risks the login breaking on
+third-party-cookie partitioning. A new tab avoids both for no loss.
+
+The URL, the name, and the (currently empty) `symbol_param` live in
+`settings.yaml` under `terminal:`. Disable it and the button does not render;
+if they ever add a query parameter, setting that one string is the whole
+change.
+
 ## Verification
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 411, no network, frozen clock
-python3 -m pytest -m parity -q       # 8, against the real cache (~37s)
+python3 -m pytest -q                 # 415, no network, frozen clock
+python3 -m pytest -m parity -q       # 15, against the real cache (~1m45)
 
 cd ../frontend && npm run build      # typecheck + bundle
 

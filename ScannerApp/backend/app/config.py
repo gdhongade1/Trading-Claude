@@ -78,6 +78,29 @@ class Forex:
         return bool(self.enabled and self.symbols and self.interval)
 
 
+@dataclass(frozen=True, slots=True)
+class Terminal:
+    """Where the Trade button sends you. Config, not code.
+
+    This app does not place orders and is not going to; it finds names, and
+    the order goes somewhere that can route it. Which somewhere is a setting,
+    so pointing at a different broker never means editing TSX.
+
+    `symbol_param` is the deep-link, and it is EMPTY on purpose. The terminal
+    in use keeps the selected instrument in app state rather than in the URL,
+    so there is no query parameter to set and the button cannot preselect the
+    name - it opens the terminal and puts the symbol on the clipboard
+    instead. If that ever changes, setting this string here is the entire
+    change: the frontend appends `?<symbol_param>=SYMBOL` when it is present
+    and does the clipboard fallback when it is not.
+    """
+
+    enabled: bool = False
+    name: str = ""
+    url: str = ""
+    symbol_param: str = ""
+
+
 # A universe this app defines, rather than one of CPR's named lists.
 #
 # "All" means every name the board actually scanned, which is already exactly
@@ -109,6 +132,7 @@ class Settings:
     schedule: Schedule = field(default_factory=Schedule)
     settle: Settle = field(default_factory=Settle)
     forex: Forex = field(default_factory=Forex)
+    terminal: Terminal = field(default_factory=Terminal)
 
     def check(self) -> list[str]:
         """Problems that would make the app misbehave, as readable lines."""
@@ -137,6 +161,7 @@ def load(path: Path | None = None) -> Settings:
     weekly = sched.get("weekly") or {}
     stl = raw.get("settle") or {}
     fx = raw.get("forex") or {}
+    term = raw.get("terminal") or {}
 
     settings = Settings(
         cpr=resolve(paths.get("cpr", "../../CPR")).resolve(),
@@ -172,6 +197,12 @@ def load(path: Path | None = None) -> Settings:
             symbols=tuple(str(s) for s in (fx.get("symbols") or ())),
             every_minutes=int(fx.get("every_minutes", 60)),
             cache_path=resolve(fx.get("cache_path", "data/forex")),
+        ),
+        terminal=Terminal(
+            enabled=bool(term.get("enabled", False)),
+            name=str(term.get("name", "")),
+            url=str(term.get("url", "")),
+            symbol_param=str(term.get("symbol_param", "")),
         ),
     )
 

@@ -134,3 +134,24 @@ forex:
   # is re-fetchable - the provider serves 730 days of 60m - whereas the NSE
   # intraday window is 60 days and is why that cache has a backup script.
   cache_path: data/forex
+
+# Where the "Trade" button on a chart sends you.
+#
+# This app finds names and does not place orders; the order goes somewhere that
+# can route it. Which somewhere is a setting, so switching brokers never means
+# editing the frontend. Disable it and the button simply does not render.
+terminal:
+  enabled: true
+  name: "tradingcharts"
+  url: "https://tradingcharts.co/terminal"
+  # The deep-link, EMPTY on purpose. tradingcharts keeps the selected
+  # instrument in app state rather than in the URL - confirmed by watching the
+  # address bar while switching symbols - so there is no parameter to set and
+  # the button cannot preselect the name. It opens the terminal and copies the
+  # symbol to the clipboard instead.
+  #
+  # If they ever add one, put its name here (e.g. "symbol") and the button
+  # starts deep-linking with no code change: the frontend appends
+  # `?<symbol_param>=SYMBOL` when this is set and falls back to the clipboard
+  # when it is not.
+  symbol_param: ""

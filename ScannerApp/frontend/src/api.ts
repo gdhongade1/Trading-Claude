@@ -96,6 +96,42 @@ export interface Board {
   scanners: ScannerPanel[];
 }
 
+/** One candle, as `/api/chart` sends it. `t` is epoch SECONDS, which is what
+ *  lightweight-charts wants for a UTCTimestamp. */
+export interface Candle {
+  t: number; o: number; h: number; l: number; c: number; v: number;
+}
+
+export interface CprPoint { tc: number; bc: number; pivot: number }
+
+export interface ChartData {
+  symbol: string;
+  timeframe: Timeframe;
+  /** The bar interval behind the board name — "60m" for hourly. */
+  interval: string;
+  bars: Candle[];
+  /** period -> one value per bar, `null` where the symbol is too young for
+   *  that average. Carried through rather than dropped: every scanner treats
+   *  a missing average as a refusal, and the line should begin late rather
+   *  than start at a number nobody computed. */
+  smas: Record<string, (number | null)[]>;
+  /** interval -> the CPR in force at each bar, `null` before one exists. */
+  cprs: Record<string, (CprPoint | null)[]>;
+  /** Said out loud when there is nothing to draw, because an empty chart and
+   *  a symbol the provider never returned look identical. */
+  note: string;
+}
+
+export interface TerminalInfo {
+  enabled: boolean;
+  url: string;
+  name: string;
+  /** Empty when the terminal keeps its instrument in app state rather than in
+   *  the URL, which is the case today — the button then copies the symbol
+   *  instead of deep-linking. Set in backend config, never here. */
+  symbol_param: string;
+}
+
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) {
@@ -114,6 +150,12 @@ export const fetchUniverses = () =>
     "/api/universes");
 
 export const fetchHealth = () => get<Record<string, unknown>>("/api/health");
+
+export const fetchChart = (symbol: string, tf: Timeframe, bars = 300) =>
+  get<ChartData>(`/api/chart?symbol=${encodeURIComponent(symbol)}` +
+                 `&timeframe=${tf}&bars=${bars}`);
+
+export const fetchTerminal = () => get<TerminalInfo>("/api/terminal");
 
 export async function runNow(tf: Timeframe): Promise<RunInfo> {
   const res = await fetch(`/api/scans/run?timeframe=${tf}`, { method: "POST" });

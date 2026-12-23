@@ -18,10 +18,10 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 
-from . import boards, config, forex, live, registry, runner
+from . import boards, config, forex, levels, live, registry, runner
 from .boards import FOREX_BOARD
 from .runner import ScanRun
-from .session import DAILY, HOURLY, IST, WEEKLY
+from .session import DAILY, HOURLY, IST, WEEKLY, choose
 from .store import RunRow, Store
 
 log = logging.getLogger("service")
@@ -244,6 +244,115 @@ class Service:
                           sorted(grouped.get(s.id, []),
                                  key=lambda h: h.distance_pct)]}
                 for s in registry.for_timeframe(interval)],
+        }
+
+    # --- the chart --------------------------------------------------------- #
+
+    # A ceiling on one request, not a display preference. Hourly bars run ~6.5
+    # to a session, so 1000 is about three years - past any window worth
+    # reading and far enough short of the full history that one request cannot
+    # ask the server to serialise a decade.
+    MAX_CHART_BARS = 1000
+
+    def chart(self, symbol: str, timeframe: str, bars: int = 300) -> dict:
+        """Candles for one symbol with the levels a scanner would have read.
+
+        Deliberately NOT a second opinion. The averages come from
+        `levels.rolling_sma` and the CPRs from `levels.level_series`, which are
+        the same functions the scanners use - so a chart drawn here and a row
+        on the board cannot disagree about where a level was. See the note on
+        `level_series` for why the bulk form exists and the test that pins it.
+
+        `None` survives into the payload rather than being dropped. A symbol
+        with 150 bars has no 200 SMA, every scanner refuses on that basis, and
+        the chart should show the line beginning late rather than starting
+        confidently at a number it invented.
+        """
+        board = self.board_of(interval_of(timeframe))
+        source, universe = self._inputs(board)
+
+        # The same reader the tick used, so the chart's right edge is the bar
+        # the board was computed from rather than the newest SETTLED one.
+        #
+        # Found by looking at the picture: the row said SUNPHARMA was judged
+        # on 2026-12-23 10:15 and the chart ended at 2026-12-22 15:15, a full
+        # session behind, because the settled cache does not carry today and
+        # `runner` overlays the live store on top of it. Reading the raw cache
+        # here made the chart quietly a day stale on every intraday board.
+        #
+        # It does NOT fetch. `_fetch_today` is the tick's job; this reads what
+        # that already wrote, so opening a chart costs no network and cannot
+        # race the scheduler. `TickReader` also derives weekly and monthly
+        # from the overlaid daily series, which is what makes the weekly
+        # board's CPRs match too.
+        cache = (source if board.is_forex
+                 else runner.TickReader(source,
+                                        live_intervals=runner.needs(board)))
+
+        symbol = (symbol or "").strip().upper()
+        if symbol not in set(universe):
+            raise KeyError(
+                f"{symbol!r} is not in the scanned universe for the "
+                f"{LABELS.get(board.id, board.id)} board; it has "
+                f"{len(universe)} symbols")
+
+        count = max(1, min(int(bars), self.MAX_CHART_BARS))
+        series = cache.read(symbol, board.interval) or []
+
+        # End where the BOARD ends, not at the newest bar on disk.
+        #
+        # Every scanner in the registry is CLOSED mode, so a board is computed
+        # from the last completed candle. Drawing the forming one past it puts
+        # a candle on the chart that no scanner has judged, and invites
+        # reading a level cross that has not happened - the single most
+        # expensive mistake available in this toolchain. Same `choose` the
+        # runner uses, so "where the board ends" has one definition.
+        chosen, _ = choose(series, board.interval, datetime.now(IST),
+                           forming=False, market=board.market)
+        if chosen is not None:
+            cut = next((k for k, b in enumerate(series)
+                        if b.ts == chosen.ts), len(series) - 1)
+            series = series[:cut + 1]
+        window = series[-count:]
+        periods = registry.sma_periods_for(board.id)
+
+        # Each average is computed over the history BEHIND its bar, not over
+        # the window - a 200 SMA on the first bar shown still reads the 200
+        # bars before it, exactly as `levels.at_index` does.
+        #
+        # Handed exactly `p` bars rather than the whole prefix. `rolling_sma`
+        # averages its last `p` and refuses a short list, so the answer is
+        # identical either way - but the prefix form copies the entire history
+        # once per bar, which on the hourly series cost 162 ms against 21 ms
+        # for this. Same function, so still one definition of "the average".
+        base = len(series) - len(window)
+        smas = {
+            str(p): [levels.rolling_sma(series[max(0, end - p):end], p)
+                     for end in range(base + 1, base + len(window) + 1)]
+            for p in periods
+        }
+        cprs = levels.level_series(cache, symbol, window)
+
+        return {
+            "symbol": symbol,
+            # The board's NAME, not whatever the caller passed. `interval_of`
+            # accepts either "hourly" or "60m" and the route normalises to the
+            # id, so echoing the argument would send "60m" under a key the UI
+            # types as a board name.
+            "timeframe": LABELS.get(board.id, board.id),
+            "interval": board.interval,
+            "bars": [{"t": int(b.ts.timestamp()), "o": b.open, "h": b.high,
+                      "l": b.low, "c": b.close, "v": b.volume}
+                     for b in window],
+            "smas": smas,
+            "cprs": {interval: [None if c is None else
+                                {"tc": c.tc, "bc": c.bc, "pivot": c.pivot}
+                                for c in values]
+                     for interval, values in cprs.items()},
+            # Said rather than implied: an empty chart and a symbol the
+            # provider has never returned look identical otherwise.
+            "note": "" if window else
+                    f"no {board.interval} bars cached for {symbol}",
         }
 
     def health(self) -> dict:

@@ -10,15 +10,37 @@ and not fitting in its five-minute window at all.
 
 `last_completed(..., include_current_period=False)` throughout, inherited from
 `cprscan.indicator` rather than restated. Mid-week the weekly levels are last
-week's; mid-month the monthly levels are last month's; today the daily levels
-are yesterday's. That is what makes them tradeable rather than hindsight — a
-level derived from the very period you are trading is not a level, it is a
-summary.
+week's and mid-month the monthly levels are last month's. That is what makes
+them tradeable rather than hindsight — a level derived from the very period
+you are trading is not a level, it is a summary.
 
-Daily CPR needed no new code. `period_key(day, "1d")` already returns the day
-itself and `period_is_over` already calls a past day finished, so the existing
-machinery answers it; it had simply never been wired up, because `swing.py`
-works in weekly and monthly only.
+### The daily CPR does NOT follow that rule, and it is a known defect
+
+This docstring used to claim "today the daily levels are yesterday's". That is
+false, and the measurement is in `test_chart.py`. `last_completed` short
+-circuits for DAILY —
+
+    if interval == DAILY:
+        usable = [b for b in bars if b.session <= as_of]
+
+— so it never reaches `period_key` or `include_current_period` at all, and the
+daily CPR in force on day D is derived from day D's OWN bar. Checked on 60 F&O
+symbols: identical to `cpr_from(that day's bar)` in 60 of 60 cases.
+
+The consequence is algebraic. `TC = (H + L + 4C)/6`, so
+
+    close > TC   ⟺   6C > H + L + 4C   ⟺   C > (H + L)/2
+
+"Closed above the daily CPR" is therefore not a level test. It is "the candle
+closed in the upper half of its own range" — verified equivalent on the same
+60 symbols, 60 of 60. It affects `d_bull_full`/`d_bear_full`, and the hourly
+pair differently again, since intraday that same-day bar is still forming.
+
+**Left as it is, deliberately, and recorded rather than quietly fixed.**
+Changing it changes what those scanners mean and needs its own decision.
+`level_series` below reproduces the behaviour exactly, defect included,
+because a chart that drew the "correct" level would explain a row with a
+picture of something the scanner never tested.
 
 ### Moving averages
 
@@ -42,7 +64,12 @@ from datetime import date
 from . import bootstrap  # noqa: F401  - puts the sibling projects on sys.path
 from .session import DAILY, MONTHLY, NSE, WEEKLY, BarChoice, Market, choose
 
-from cprscan.indicator import Cpr, cpr_from, last_completed   # noqa: E402
+from cprscan.indicator import (                                # noqa: E402
+    Cpr,
+    cpr_from,
+    last_completed,
+    period_key,
+)
 from dowbreak.structure import Armed, armed_levels             # noqa: E402
 from llreclaim.indicators.pivots import (                      # noqa: E402
     PivotDetector,
@@ -147,6 +174,79 @@ def cprs_in_force(cache, symbol: str, as_of) -> dict[str, Cpr]:
         if i is not None:
             out[interval] = cpr_from(bars[i])
     return out
+
+
+def _step(src: list, interval: str, window: list) -> list[Cpr | None]:
+    """`last_completed`'s rule, applied down a window in ONE pass.
+
+    Both predicates `last_completed` uses are prefix properties of a series
+    sorted by session — every bar up to some index satisfies them and none
+    after — so taking the last bar that satisfies it in order gives the same
+    answer as filtering the whole list and taking `[-1]`. That is what lets a
+    single non-rewinding pointer replace a scan per bar.
+
+    The pointer is safe to never rewind because `window` is ascending, so
+    `as_of` and its period key are non-decreasing: a source bar that fails the
+    test at one bar can only pass at a later one, and it is re-tested there
+    because the pointer did not move past it.
+    """
+    out: list[Cpr | None] = []
+    held = None
+    j = 0
+    for bar in window:
+        as_of = bar.session
+        if interval == DAILY:
+            # Mirrors `last_completed`'s DAILY short-circuit, which counts the
+            # as-of day ITSELF. See the defect recorded in the module
+            # docstring - reproduced here on purpose, not inherited by
+            # accident.
+            while j < len(src) and src[j].session <= as_of:
+                held = src[j]
+                j += 1
+        else:
+            # Period keys, NOT raw sessions. A naive `session <` comparison is
+            # wrong at every period boundary, which is how the first version
+            # of this disagreed with `cprs_in_force` on 112 of 120 cases.
+            target = period_key(as_of, interval)
+            while (j < len(src) and src[j].session <= as_of
+                   and period_key(src[j].session, interval) < target):
+                held = src[j]
+                j += 1
+        out.append(cpr_from(held) if held is not None else None)
+    return out
+
+
+def level_series(cache, symbol: str, window: list,
+                 intervals: tuple[str, ...] = CPR_INTERVALS
+                 ) -> dict[str, list[Cpr | None]]:
+    """interval -> the CPR in force at EACH bar of `window`, same order.
+
+    The bulk form of `cprs_in_force`, and it exists for one reason: calling
+    that function per bar is unusably slow. Measured on a 300-bar daily
+    window, one symbol:
+
+        per-bar `cprs_in_force`   10,283 ms
+        this                           38 ms
+
+    `last_completed` rebuilds a filtered list of the whole source series on
+    every call, so the per-bar form is quadratic in the history length. This
+    walks each source series once.
+
+    ### It must agree with `cprs_in_force`, bar for bar
+
+    This is drawn on a chart beside the row that a scanner produced, so a
+    discrepancy would not be a rendering bug - it would explain a row with a
+    picture of levels the scanner never tested. The agreement is asserted
+    directly, over real symbols on all three boards, by
+    `test_chart.py::test_the_series_agrees_with_the_scanners_own_levels`.
+    Prefer extending that test to trusting this docstring.
+
+    A `None` entry means no finished period existed yet, which is the same
+    refusal `cprs_in_force` makes by omitting the key.
+    """
+    return {interval: _step(cache.read(symbol, interval) or [], interval,
+                            window)
+            for interval in intervals}
 
 
 def range_ranks(cache, symbol: str, as_of,

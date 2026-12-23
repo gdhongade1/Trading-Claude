@@ -93,6 +93,41 @@ def history(symbol: str = Query(..., min_length=1),
     return {"symbol": symbol.upper(), "appearances": len(rows), "rows": rows}
 
 
+@router.get("/chart")
+def chart(symbol: str = Query(..., min_length=1),
+          timeframe: str = Query("hourly"),
+          bars: int = Query(300, ge=1, le=Service.MAX_CHART_BARS)) -> dict:
+    """Candles for one symbol with the levels a scanner would have read.
+
+    The point is that these are not a second opinion: the averages and CPRs
+    come from the same functions the board does, so the picture explains the
+    row rather than competing with it.
+
+    An unknown symbol is a 400 for the same reason an unknown universe is —
+    an empty chart and a name the provider has never returned look identical,
+    and here the app knows which it is.
+    """
+    try:
+        return current().chart(symbol, _interval(timeframe), bars)
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc).strip('"')) from exc
+
+
+@router.get("/terminal")
+def terminal() -> dict:
+    """Where the Trade button points, and whether to show it at all.
+
+    Served rather than compiled into the bundle so that pointing at a
+    different broker is a config edit, not a frontend change. `symbol_param`
+    is empty today because tradingcharts.co keeps the instrument in app state
+    and not in the URL; set it and the button starts deep-linking without any
+    code change.
+    """
+    t = config.settings().terminal
+    return {"enabled": t.enabled, "url": t.url, "name": t.name,
+            "symbol_param": t.symbol_param}
+
+
 @router.get("/health")
 def health() -> dict:
     return current().health()

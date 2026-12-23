@@ -24,6 +24,16 @@
  * earlier run the rows belong to. The UI is never allowed to present a stale
  * board under a fresh timestamp.
  *
+ * ### A row opens a chart, and the chart is the same arithmetic
+ *
+ * Clicking a row expands the candles beneath it with the levels that scanner
+ * tested drawn on them. The point is not decoration: the row says MRPL is
+ * 4.29% past its SMA20 and the chart has to show the same SMA20, or the
+ * picture argues with the number beside it. `/api/chart` is computed from the
+ * same functions the board is, and `test_chart.py` pins the agreement.
+ *
+ * One chart open at a time. Fifty expanded panels is not a feature.
+ *
  * ### Rows are ordered by distance to the binding barrier
  *
  * A name 0.2% above its weekly TC and one 8% above it are different
@@ -31,9 +41,10 @@
  * it by name.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import type { Board, ScannerPanel, Timeframe } from "./api";
-import { fetchBoard, runNow } from "./api";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import type { Board, ScannerPanel, TerminalInfo, Timeframe } from "./api";
+import { fetchBoard, fetchTerminal, runNow } from "./api";
+import Chart from "./Chart";
 
 // "forex" is a board, not an interval. Its bars are 5m while the schedule is
 // being proven and 60m in production, so naming the tab after either would be
@@ -80,6 +91,10 @@ export default function App() {
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<Tab>("bullish");
+  // Fetched once. Which terminal the Trade button points at - or whether it
+  // renders at all - is backend config, so that switching brokers is a
+  // settings edit rather than a frontend change.
+  const [terminal, setTerminal] = useState<TerminalInfo | null>(null);
 
   const load = useCallback(async (tf: Timeframe, uni: string) => {
     try {
@@ -92,6 +107,12 @@ export default function App() {
     } catch (e) {
       setError(String(e));
     }
+  }, []);
+
+  useEffect(() => {
+    // A missing or disabled terminal is not an error: the button just does
+    // not appear, and the chart is still useful on its own.
+    fetchTerminal().then(setTerminal).catch(() => setTerminal(null));
   }, []);
 
   useEffect(() => {
@@ -172,7 +193,7 @@ export default function App() {
 
       <main>
         {chosen.map((p) => (
-          <Panel key={p.id} panel={p} />
+          <Panel key={p.id} panel={p} terminal={terminal} />
         ))}
         {board && chosen.length === 0 && (
           <p className="empty">No scanners on this board.</p>
@@ -271,9 +292,20 @@ function BarBanner({ board }: { board: Board }) {
   );
 }
 
-function Panel({ panel }: { panel: ScannerPanel }) {
+function Panel(
+  { panel, terminal }:
+  { panel: ScannerPanel; terminal: TerminalInfo | null },
+) {
+  // One open at a time, per panel. Keyed by symbol rather than index so a
+  // refresh that reorders the rows does not leave the chart under a
+  // different name.
+  const [open, setOpen] = useState<string>("");
+
   return (
-    <article className="panel">
+    // A panel with a chart open spans the whole grid. At one column the
+    // canvas is ~456px for 300 candles and the legend wraps to two lines;
+    // the rows are unchanged, so nothing moves except the width.
+    <article className={`panel${open ? " wide" : ""}`}>
       <header>
         <h3>
           {panel.label}
@@ -302,18 +334,79 @@ function Panel({ panel }: { panel: ScannerPanel }) {
           </thead>
           <tbody>
             {panel.hits.map((h) => (
-              <tr key={h.symbol}>
-                <td className="sym">{h.symbol}</td>
-                <td className="n">{h.close.toFixed(2)}</td>
-                <td>{h.barrier_name}</td>
-                <td className="n">{h.barrier.toFixed(2)}</td>
-                <td className="n near">{h.distance_pct.toFixed(2)}%</td>
-              </tr>
+              <Fragment key={h.symbol}>
+                <tr
+                  className={`pick${open === h.symbol ? " on" : ""}`}
+                  onClick={() => setOpen(open === h.symbol ? "" : h.symbol)}
+                  aria-expanded={open === h.symbol}
+                >
+                  <td className="sym">{h.symbol}</td>
+                  <td className="n">{h.close.toFixed(2)}</td>
+                  <td>{h.barrier_name}</td>
+                  <td className="n">{h.barrier.toFixed(2)}</td>
+                  <td className="n near">{h.distance_pct.toFixed(2)}%</td>
+                </tr>
+                {open === h.symbol && (
+                  <tr className="chart-row">
+                    <td colSpan={5}>
+                      <Chart panel={panel} row={h} onClose={() => setOpen("")} />
+                      {terminal?.enabled && (
+                        <TradeButton terminal={terminal} symbol={h.symbol} />
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>
       )}
     </article>
+  );
+}
+
+/**
+ * Out to the broker's terminal.
+ *
+ * It cannot preselect the symbol. tradingcharts keeps the chosen instrument
+ * in app state rather than in the URL — checked by watching the address bar
+ * while switching — so there is no parameter to pass. The honest substitute
+ * is to copy the symbol and say so, rather than open a terminal showing
+ * whatever was last looked at and let it read as a broken deep-link.
+ *
+ * `symbol_param` comes from backend config and is empty today. Set it there
+ * and this starts deep-linking with no change here.
+ */
+function TradeButton(
+  { terminal, symbol }: { terminal: TerminalInfo; symbol: string },
+) {
+  const [said, setSaid] = useState("");
+  const deep = Boolean(terminal.symbol_param);
+
+  async function go() {
+    const url = deep
+      ? `${terminal.url}?${terminal.symbol_param}=${encodeURIComponent(symbol)}`
+      : terminal.url;
+    if (!deep) {
+      try {
+        await navigator.clipboard.writeText(symbol);
+        setSaid(`${symbol} copied — paste it into the terminal's search`);
+      } catch {
+        // Clipboard needs a secure context and permission; neither is
+        // guaranteed. Say what to do instead of failing silently.
+        setSaid(`Search for ${symbol} in the terminal`);
+      }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  return (
+    <div className="trade">
+      <button className="trade-go" onClick={go}>
+        Trade on {terminal.name || "the terminal"} ↗
+      </button>
+      {said && <span className="trade-said">{said}</span>}
+    </div>
   );
 }
 
