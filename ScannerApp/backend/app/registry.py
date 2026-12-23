@@ -986,20 +986,45 @@ DAILY_SCANNERS: tuple[Scanner, ...] = (
 # so the two select different stocks from the same level.
 G_BAND_SLOW = "Band - above the 50"
 
+# 3. The weekly board's CPR stack is weekly + monthly, with NO daily CPR.
+#
+#    Every other board asks about all three. This one does not, and the reason
+#    is a measurement rather than a preference: the daily CPR re-computes every
+#    session while this board's bar is a WEEK, so it is a fast level on a slow
+#    chart and it flips far more often than anything else in the stack.
+#
+#    What that did to the freshness gate. Of the 40 names `w_bull_full`
+#    reported for the week of 14-Dec, 16 had failed exactly ONE of the six
+#    conditions a week earlier - and for 12 of those 16 the one condition was
+#    the daily CPR. They were above every other level a week ago and had merely
+#    slipped under a level that moves daily. The panel was calling that a fresh
+#    weekly breakout. Across the six weeks measured the daily CPR accounted for
+#    2-12 names a week, 15% of the panel typically and 30% in the worst week.
+#
+#    Dropping it changes WHICH names are listed, not only when - that is the
+#    point, and it was the choice made when the measurement was put. The weekly
+#    and monthly CPRs both step on a cadence at or slower than this board's bar,
+#    so what remains can date a weekly breakout honestly.
+#
+#    Applied to all three weekly scanners that name a CPR, including the
+#    swing-high breakout: one board with two definitions of "the stack" is how
+#    the next discrepancy gets built.
+WEEKLY_CPRS = (WEEKLY, MONTHLY)
+
 WEEKLY_SCANNERS: tuple[Scanner, ...] = (
     Scanner(
         id="w_bull_full",
         timeframe=WEEKLY, side=Side.LONG, group=G_FULL,
-        label="Weekly close above daily, weekly and monthly CPR and above "
+        label="Weekly close above the weekly and monthly CPR and above "
               "20/50/200 weekly SMA",
-        above_cprs=ALL_CPRS, above_smas=STACK),
+        above_cprs=WEEKLY_CPRS, above_smas=STACK),
 
     Scanner(
         id="w_bear_full",
         timeframe=WEEKLY, side=Side.SHORT, group=G_FULL,
-        label="Weekly close below daily, weekly and monthly CPR and below "
+        label="Weekly close below the weekly and monthly CPR and below "
               "20/50/200 weekly SMA",
-        below_cprs=ALL_CPRS, below_smas=STACK),
+        below_cprs=WEEKLY_CPRS, below_smas=STACK),
 
     # Rung one: reclaimed the fast average, the medium one still overhead.
     Scanner(
@@ -1145,10 +1170,13 @@ SWING_SCANNERS: tuple[Scanner, ...] = (
     Scanner(
         id="w_bull_swingbreak",
         timeframe=WEEKLY, side=Side.LONG, group=G_SWING,
+        # `WEEKLY_CPRS`, not `ALL_CPRS`: see the note on the weekly board. The
+        # daily CPR is a fast level on a slow chart, and this scanner's stack
+        # has to mean the same thing as `w_bull_full`'s on the same board.
         label="Weekly marubozu takes out the last weekly swing high, with the "
-              "close above daily, weekly and monthly CPR and 20/50/200 weekly "
+              "close above the weekly and monthly CPR and 20/50/200 weekly "
               "SMA",
-        above_cprs=ALL_CPRS, above_smas=STACK,
+        above_cprs=WEEKLY_CPRS, above_smas=STACK,
         swing_breakout=True, min_body_frac=MARUBOZU),
 )
 

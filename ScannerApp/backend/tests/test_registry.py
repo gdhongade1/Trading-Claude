@@ -848,6 +848,44 @@ def test_a_name_too_young_for_the_200_is_absent_from_the_slow_rung_only():
     assert evaluate(BY_ID["w_bull_full"], young) is None
 
 
+def test_no_weekly_scanner_names_the_daily_cpr():
+    """The weekly board's CPR stack is weekly + monthly, deliberately.
+
+    The daily CPR re-computes every session while this board's bar is a WEEK,
+    so it is a fast level on a slow chart. Measured on the real cache: of the
+    40 names `w_bull_full` reported for the week of 14-Dec, 12 had been above
+    every other level a week earlier and had failed ONLY the daily CPR - the
+    panel was calling a slip under a daily level a fresh weekly breakout.
+
+    Asserted over the whole board rather than per id, because the rule is what
+    matters and a scanner added later must inherit it. Nothing pinned this
+    before the daily CPR was removed, which is why removing it broke no test
+    and why this one exists.
+    """
+    for scanner in for_timeframe(WEEKLY):
+        assert DAILY not in scanner.above_cprs, scanner.id
+        assert DAILY not in scanner.below_cprs, scanner.id
+
+
+def test_the_other_boards_still_do_name_the_daily_cpr():
+    """The guard against the rule above being "fixed" board-wide by accident.
+    Hourly and daily bars are at or faster than a daily CPR's cadence, so there
+    the condition is a fair one and the full stack keeps all three."""
+    for timeframe in (HOURLY, DAILY):
+        named = [s.id for s in for_timeframe(timeframe)
+                 if DAILY in s.above_cprs or DAILY in s.below_cprs]
+        assert named, timeframe
+
+
+def test_every_weekly_scanner_that_names_a_cpr_names_the_same_ones():
+    """One board, one definition of "the stack". The full-stack pair and the
+    swing-high breakout all ask about the weekly and monthly CPR; a board
+    carrying two different stacks is how the next discrepancy gets built."""
+    stacks = {(s.above_cprs or s.below_cprs) for s in for_timeframe(WEEKLY)
+              if s.above_cprs or s.below_cprs}
+    assert stacks == {(WEEKLY, MONTHLY)}, stacks
+
+
 def test_the_weekly_squeeze_is_not_a_copy_of_the_daily_one():
     """Both measure the monthly CPR against 20/50/200, but on different bars —
     a 200-week average is ~4 years of trend, a 200-day one ~10 months. Same

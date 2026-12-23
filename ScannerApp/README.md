@@ -300,7 +300,7 @@ collapse back.
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 408, no network, frozen clock
+python3 -m pytest -q                 # 411, no network, frozen clock
 python3 -m pytest -m parity -q       # 8, against the real cache (~37s)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -440,17 +440,70 @@ weekly:
 | `d_bull_swingbreak` | long | the stack, plus a close through a confirmed swing high |
 | `d_bull_llcrc` | long | LL CRC complete, on daily bars |
 
-**And the weekly board: nine**, with `w_` ids — the band is split in two, and
-there is no narrow-CPR entry and no Dow entry:
+**And the weekly board: nine**, with `w_` ids — the band is split in two,
+there is no narrow-CPR entry and no Dow entry, and the CPR stack is **weekly +
+monthly only**:
 
 | id | side | conditions |
 |---|---|---|
-| `w_bull_full` / `w_bear_full` | both | above/below daily + weekly + monthly CPR and 20/50/200 weekly SMA |
+| `w_bull_full` / `w_bear_full` | both | above/below **weekly + monthly** CPR and 20/50/200 weekly SMA — no daily CPR, see below |
 | `w_bull_below50` / `w_bear_above50` | both | past the 20 weekly SMA, the 50 still ahead |
 | `w_bull_below200` / `w_bear_above200` | both | past the 50 weekly SMA, the 200 still ahead |
 | `w_squeeze` | — | monthly CPR edges + 20/50/200 weekly SMA within 4%, price inside |
 | `w_bull_swingbreak` | long | the stack, plus a close through a confirmed swing high |
 | `w_bull_llcrc` | long | LL CRC complete, on weekly bars |
+
+#### The weekly board does not ask about the daily CPR
+
+Every other board asks about all three CPRs. This one asks about the weekly and
+the monthly, and the reason is a measurement rather than a preference.
+
+**A daily CPR re-computes every session while this board's bar is a week.** It
+is a fast level on a slow chart, and it flips far more often than anything else
+in the stack — which wrecked the freshness gate. Of the 40 names `w_bull_full`
+reported for the week of 14-Dec:
+
+```
+failed 1 of 6 conditions a week earlier :  16   <- 12 of these: the daily CPR ALONE
+failed 2 of 6                           :  15
+failed 3 of 6                           :   2
+failed 4 of 6                           :   5
+failed 5 of 6                           :   1
+failed 6 of 6                           :   1
+```
+
+Those 12 had been above every other level a week earlier and had merely slipped
+under a level that moves daily. The panel was calling that a fresh weekly
+breakout. Across six weeks measured the daily CPR accounted for 2–12 names a
+week — typically 15% of the panel, 30% in the worst week.
+
+**After dropping it**, on the same bar:
+
+| | before | after |
+|---|---|---|
+| standing above the stack | 75 | **90** |
+| reported as fresh | 40 | **32** |
+| already above a week ago (leaked) | 0 | **0** |
+| of the fresh, price actually had to rise | 39 / 40 | **28 / 32** |
+
+The standing count *rises* — one fewer condition admits names that previously
+failed it — while the fresh count falls. Both halves of that are the point, and
+it is why the honest figure is 32 rather than the 28 a naive subtraction gives.
+
+What remains is defensible at this timeframe: 13 of the 32 now rest on the
+weekly CPR alone, and a weekly CPR steps once per week, which is exactly this
+board's own cadence. A name crossing it during the week of 14-Dec crossed it on
+the timeframe the board reports.
+
+Applied to **all three** weekly scanners that name a CPR, including
+`w_bull_swingbreak`. One board carrying two definitions of "the stack" is how
+the next discrepancy gets built. Three tests pin it: no weekly scanner names
+the daily CPR, every weekly scanner that names a CPR names the same ones, and
+the other boards still do name it — because hourly and daily bars are at or
+faster than a daily CPR's cadence, where the condition is a fair one.
+
+Nothing pinned the weekly CPR stack before this, which is why removing the
+daily CPR broke no test. That gap is now closed.
 
 #### What used to be here, and why it is not
 
