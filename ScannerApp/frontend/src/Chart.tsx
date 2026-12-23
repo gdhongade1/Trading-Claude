@@ -10,12 +10,27 @@
  * something that never happened. `test_chart.py` asserts the agreement bar
  * for bar, and that test is the reason this component may be trusted.
  *
- * ### Why only some CPRs are drawn
+ * ### One CPR per board, chosen by the board and not by the scanner
  *
- * The panel exists to answer "why is this name here". So the chart draws the
- * CPRs *that scanner* names and no others: a band nobody tested is a band
- * that invites a wrong conclusion. A full-stack scanner names three, the new
- * band rungs name one, and a Dow or swing-break panel names none.
+ * Hourly draws the weekly CPR; daily and weekly both draw the monthly. That
+ * is the next period up from the bars you are looking at, and it is fixed per
+ * board so the same band is in the same place on every chart of that board.
+ *
+ * This replaced an earlier rule — "draw exactly the CPRs that scanner tested"
+ * — and the trade it makes is worth stating, because it cuts both ways:
+ *
+ *  - A chart can now show a band its scanner never tested. A Dow or
+ *    swing-break panel tests no CPR at all and still gets the board's band,
+ *    as a frame of reference rather than as a reason.
+ *  - A chart can now hide a band its scanner DID test. The hourly full-stack
+ *    scanner judges the daily, weekly and monthly CPR; only the weekly is
+ *    drawn. When the binding level was one of the hidden ones the barrier
+ *    line still carries it, labelled — e.g. a dashed line reading "daily TC"
+ *    with no daily band around it. The number is there; the band is not.
+ *
+ * Three bands at nine lines was the reason: on an hourly chart the daily band
+ * steps every session and sits on top of the candles, which is accurate and
+ * unreadable at the same time.
  *
  * ### Colour
  *
@@ -95,14 +110,24 @@ const SURFACE = "#ffffff";
 const GRID = "#e8ebf0";
 const TEXT = "#4a5160";
 
-/** Which CPRs this scanner actually tested — see the note above. */
+/**
+ * The one CPR each board draws — the next period up from its bars.
+ *
+ * Forex follows the hourly rule because its bars ARE hourly: the board's
+ * interval comes from `forex.every_minutes` in settings and defaults to 60.
+ * If that is ever set to something daily, change this with it.
+ */
+const BOARD_CPR: Record<string, string> = {
+  hourly: "1wk",
+  daily: "1mo",
+  weekly: "1mo",
+  forex: "1wk",
+};
+
+/** Always exactly one, or none if a board is added without an entry. */
 function cprsNamed(panel: ScannerPanel): string[] {
-  const named = [
-    ...panel.above_cprs, ...panel.below_cprs, ...panel.short_of_cprs,
-  ];
-  if (panel.narrow_cpr) named.push(panel.narrow_cpr);
-  if (panel.squeeze_cpr) named.push(panel.squeeze_cpr);
-  return [...new Set(named)];
+  const one = BOARD_CPR[panel.timeframe];
+  return one ? [one] : [];
 }
 
 export default function Chart(
@@ -131,7 +156,12 @@ export default function Chart(
       layout: { background: { color: SURFACE }, textColor: TEXT,
                 fontSize: 11 },
       grid: { vertLines: { color: GRID }, horzLines: { color: GRID } },
-      rightPriceScale: { borderColor: GRID },
+      // Auto — the price scale refits to whatever is in view, matching the
+      // terminal's "Auto (fits data to screen)". It is lightweight-charts'
+      // default; set explicitly so it cannot regress unnoticed, since the
+      // chart is rebuilt on every open and a fixed scale would silently
+      // clip a band that sits outside the candles' own range.
+      rightPriceScale: { borderColor: GRID, autoScale: true },
       timeScale: { borderColor: GRID, timeVisible: panel.timeframe === "hourly" },
       crosshair: { mode: CrosshairMode.Normal },
       localization: { priceFormatter: (p: number) => p.toFixed(2) },

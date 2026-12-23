@@ -348,12 +348,34 @@ runner uses. Drawing the forming one past it would put a candle on the chart
 that nothing has judged — and invite reading a level cross that has not
 happened.
 
-#### Only the CPRs that scanner named
+#### One CPR per board — chosen by the board, not by the scanner
 
-A full-stack panel draws three bands; the new band rungs draw one; a Dow or
-swing-break panel draws none. A band nobody tested is a band that invites a
-wrong conclusion, so the chart draws `above_cprs` / `below_cprs` /
-`short_of_cprs` / `narrow_cpr` / `squeeze_cpr` and nothing else.
+| Board | Band drawn |
+|---|---|
+| hourly | weekly CPR |
+| daily | monthly CPR |
+| weekly | monthly CPR |
+| forex | weekly CPR — its bars are hourly (`forex.every_minutes`, default 60) |
+
+The next period up from the bars you are looking at, fixed per board so the
+same band is in the same place on every chart of that board. Plus all three
+SMAs, always.
+
+This replaced an earlier rule — *draw exactly the CPRs that scanner tested* —
+and the trade is worth stating, because it cuts both ways:
+
+- **A chart can show a band its scanner never tested.** A Dow or swing-break
+  panel tests no CPR at all and still gets the board's band, as a frame of
+  reference rather than as a reason.
+- **A chart can hide a band its scanner did test.** The hourly full-stack
+  scanner judges the daily, weekly *and* monthly CPR; only the weekly is
+  drawn. Where the binding level was one of the hidden ones the barrier line
+  still carries it, labelled — a dashed line reading "daily TC" with no daily
+  band around it. The number is there; the band is not.
+
+Three bands at nine lines was the reason to change. On an hourly chart the
+daily band steps every session and sits directly on the candles — accurate
+and unreadable at the same time.
 
 #### A white chart inside a dark app
 
