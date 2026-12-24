@@ -145,13 +145,38 @@ def last_completed(bars: list[Bar], interval: str, as_of: date, *,
       week of 23-27 Nov that is the week BEFORE it, never itself. Callers
       walking bars inside a period pass `include_current_period=False`.
 
+    **The DAILY branch used to ignore `include_current_period` entirely** and
+    always return the as-of day's own bar. For *planning* that is right — a
+    daily bar on the as-of date has closed, and its CPR governs tomorrow. For
+    *positioning* it made the answer circular, and the consequence was not
+    subtle. A CPR is by definition derived from the PREVIOUS period, so with
+    `TC = (H + L + 4C)/6`,
+
+        close > TC  <=>  6C > H + L + 4C  <=>  C > (H + L)/2
+
+    which turned "closed above the daily CPR" on the daily board into "closed
+    in the upper half of its own range" — a property of one candle's SHAPE,
+    not a level. Measured identical on 12 of 12 sessions for KOTAKBANK and on
+    60 of 60 F&O symbols.
+
+    That flipped almost every session, so a freshness-dated scanner re-fired
+    constantly: of the 14 names on `d_bull_full` for 2026-12-21, **6 were
+    there only because of this**, including one that had been above every
+    real level since 2026-08-24. On the hourly board it was worse in a
+    different way — the daily bar is still FORMING intraday, so the level was
+    derived from a candle that had not finished.
+
     Returns None when no finished bar exists, rather than falling back to a
     partial one — a scanner with no levels is correct, a scanner with
     half-formed levels is quietly wrong.
     """
     if interval == DAILY:
-        # A daily bar on the as-of date HAS closed, so it counts too.
-        usable = [b for b in bars if b.session <= as_of]
+        # A daily bar on the as-of date has closed, so PLANNING counts it;
+        # positioning cannot, or the level is derived from the very candle
+        # being judged against it. Same flag, same meaning, as weekly/monthly.
+        usable = [b for b in bars
+                  if b.session < as_of
+                  or (include_current_period and b.session == as_of)]
         return usable[-1] if usable else None
 
     target = period_key(as_of, interval)

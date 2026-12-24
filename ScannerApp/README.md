@@ -524,7 +524,7 @@ returns: open the URL, copy the symbol to the clipboard, and say so.
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 428, no network, frozen clock
+python3 -m pytest -q                 # 429, no network, frozen clock
 python3 -m pytest -m parity -q       # 15, against the real cache (~1m45)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -730,6 +730,92 @@ faster than a daily CPR's cadence, where the condition is a fair one.
 
 Nothing pinned the weekly CPR stack before this, which is why removing the
 daily CPR broke no test. That gap is now closed.
+
+There was a **second**, independent cause behind those same numbers, found
+later and fixed rather than designed around — see below. The argument above
+stands on its own: a level that steps daily is still the wrong cadence for a
+board whose bar is a week, however correctly it is computed.
+
+#### The daily CPR was derived from the candle it judged
+
+Reported as "`d_bull_full` keeps listing KOTAKBANK, which has been above
+everything since 25 August". It was right, and the cause was not the scanner.
+
+`cprscan.indicator.last_completed` takes an `include_current_period` flag and
+its docstring names the two questions it serves — *planning* ("which levels
+govern the period after `as_of`?") and *positioning* ("which levels were in
+force DURING `as_of`?"). **The DAILY branch short-circuited before it ever
+read the flag:**
+
+```python
+if interval == DAILY:
+    usable = [b for b in bars if b.session <= as_of]      # <= , not <
+```
+
+So the daily CPR in force on day D was computed from day D's own bar. The
+consequence is algebraic — with `TC = (H + L + 4C)/6`,
+
+```
+close > TC   ⟺   6C > H + L + 4C   ⟺   C > (H + L)/2
+```
+
+"Closed above the daily CPR" was not a level test at all. It was *"the candle
+closed in the upper half of its own range"* — a property of one candle's
+**shape**. Measured identical on 12 of 12 sessions for KOTAKBANK and 60 of 60
+F&O symbols.
+
+**Why it surfaced as a freshness bug rather than a wrong level.** Candle shape
+flips almost every session, so `fresh_sessions=0` dating saw a brand-new
+crossing constantly. KOTAKBANK's `dTC` column over twelve sessions:
+
+```
+F T F T T F F T F T F F
+```
+
+Of the 14 names on `d_bull_full` for 2026-12-21, **6 were there only because
+of this**. KOTAKBANK's real conditions had held for a long time — SMA200 since
+**2026-08-24**, exactly the date reported; SMA50 since 09-30; monthly CPR and
+SMA20 since 10-01. On 12-21 the only condition one session old was the weekly
+TC.
+
+The fix is to honour the flag the docstring already promised. On that session
+KOTAKBANK closed at **522.00** against a daily TC of **522.25** — 12-18's
+candle, as a CPR should be — so it correctly did not qualify. The old code
+compared it to 521.76, its *own* candle's TC, which a 522.00 close clears by
+construction.
+
+| `d_bull_full`, session 2026-12-21 | before | after |
+|---|---|---|
+| names reported | 14 | **18** |
+| KOTAKBANK listed | yes | **no** |
+
+The count *rises* for the same reason it did on the weekly board: a condition
+that was false on candle shape alone was also excluding names that deserved to
+be there.
+
+**It was worse on the hourly board, in a different way.** There the daily bar
+is still *forming* intraday, so the level came from an unfinished candle.
+RELIANCE, hourly bar of 2026-12-22: the daily TC in force is now **1238.40**,
+from the 12-21 session, where it used to be **1232.78** — the very session
+being traded.
+
+**The backtest had it right all along, and nothing compared them.**
+`stack_backtest.daily_levels_by_session` states the rule outright — *"a bar
+closes at the end of its own session, so it governs the NEXT one"* — and its
+docstring claimed to mirror `last_completed(..., include_current_period=False)`.
+It did not, because that function did not do what its own docstring said. So
+the live board and the backtest justifying it disagreed about every session.
+They now agree on **360 of 360** real sessions across six symbols, and
+`test_the_daily_cpr_agrees_with_the_backtest_twin` pins it — verified to fail
+against the unfixed code, which the first version of that test did not, because
+its fixture gave every bar the same CPR.
+
+Because the function is shared, the fix also corrected CPR's own swing
+scanners, which pass the same flag. Six tests moved with
+it — `level_series`'s merge walk had deliberately mirrored the old rule, and
+the `range_ranks` fixtures stood a session too late. One test was inverted
+outright: it used to assert the defect so it could not change silently, and
+now asserts the direction so it cannot come back.
 
 #### What used to be here, and why it is not
 

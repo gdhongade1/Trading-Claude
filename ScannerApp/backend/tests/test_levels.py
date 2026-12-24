@@ -15,10 +15,13 @@ from conftest import FakeBar
 from app.levels import (
     RANGE_LOOKBACK,
     confirmed_swing_highs,
+    cprs_in_force,
     range_ranks,
     swing_highs_for,
 )
 from app.session import IST
+
+from cprscan.indicator import cpr_from
 
 # Bars are stamped an hour apart rather than a day, so the timestamps are
 # distinct and ordered without calendar arithmetic. Nothing here reads the
@@ -159,6 +162,58 @@ def test_this_agrees_with_the_backtest_twin(monkeypatch):
     assert [mine[b.ts] for b in bars] == theirs
 
 
+def test_the_daily_cpr_agrees_with_the_backtest_twin(monkeypatch):
+    """The cross-check that would have caught the circularity years earlier.
+
+    `stack_backtest.daily_levels_by_session` states the rule outright - "a bar
+    closes at the end of its own session, so it governs the NEXT one" - and
+    always implemented it correctly. `last_completed`'s DAILY branch did not:
+    it returned the as-of day's OWN bar, so the live board and the backtest
+    justifying it silently disagreed about every session. Nothing compared
+    them, which is why it survived.
+
+    They now agree on 360 of 360 real sessions across six symbols; this is the
+    hand-built version of that, so the suite notices without the cache.
+    """
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from stack_backtest.data import daily_levels_by_session
+
+    # NOT `_daily`: its bars are centred on the close, so every CPR collapses
+    # to TC == BC == 100 and the comparison below would hold whichever bar
+    # either side picked. These have a distinct CPR per session, which is the
+    # entire point - the first version of this test used `_daily` and passed
+    # against the unfixed code.
+    bars = [
+        FakeBar(ts=datetime.combine(d, time(15, 30), tzinfo=IST),
+                open=o, high=h, low=lo, close=c, volume=1_000)
+        for d, o, h, lo, c in (
+            (date(2026, 1, 1), 100.0, 110.0, 95.0, 108.0),
+            (date(2026, 1, 2), 108.0, 125.0, 104.0, 112.0),
+            (date(2026, 1, 5), 112.0, 118.0, 101.0, 103.0),
+            (date(2026, 1, 6), 103.0, 140.0, 102.0, 137.0),
+            (date(2026, 1, 7), 137.0, 142.0, 120.0, 124.0),
+        )
+    ]
+    assert len({round(cpr_from(b).tc, 6) for b in bars}) == len(bars), \
+        "the fixture must give every session its own CPR or this proves nothing"
+    theirs = daily_levels_by_session(bars)
+    cache = _OneInterval(bars)
+
+    compared = 0
+    for b in bars:
+        mine = cprs_in_force(cache, "TEST", b.session).get("1d")
+        want = theirs.get(b.session)
+        if want is None:                      # the first session has no prior
+            assert mine is None, b.session
+            continue
+        assert mine is not None, b.session
+        assert mine.tc == pytest.approx(want.tc), b.session
+        assert mine.bc == pytest.approx(want.bc), b.session
+        compared += 1
+    assert compared == len(bars) - 1
+
+
 # =========================================================================== #
 # Ranking a period's RANGE, which is the half of "narrow" the CPR width misses.
 #
@@ -198,11 +253,23 @@ class _OneInterval:
 def _rank(ranges: list[float]) -> float | None:
     """The rank of the LAST period in `ranges`.
 
+    An extra trading day is appended and the rank asked as of THAT day, so the
+    period in force is the last of `ranges`. Before the daily CPR circularity
+    was fixed these could ask as of the last bar's own session and get that
+    same bar back; `last_completed(..., include_current_period=False)` now
+    correctly returns the one BEFORE the as-of day, for daily as it always did
+    for weekly and monthly. The arithmetic under test is unchanged - only
+    which session you must stand on to see it.
+
+    Production never ranks the daily interval at all (`ranked_intervals` asks
+    for weekly on the hourly board and monthly on the daily one); `1d` is used
+    here only because `_OneInterval` makes it the simplest carrier.
+
     Asked as of that period's own session. For a DAILY series `last_completed`
     returns the day itself - a day is over once it has closed - so the period
     under test is the last bar, not the one before it.
     """
-    bars = _daily(ranges)
+    bars = _daily([*ranges, 1.0])
     return range_ranks(_OneInterval(bars), "TEST", bars[-1].session,
                        lookback=RANGE_LOOKBACK).get("1d")
 
@@ -248,8 +315,11 @@ def test_the_window_ends_at_the_period_in_force_not_at_the_newest_bar():
     # of the wide period the window stops there, so the very wide period that
     # follows cannot make it look narrow.
     bars = _daily([1.0] * (RANGE_LOOKBACK - 1) + [5.0, 99.0])
-    judged = bars[-2]
-    rank = range_ranks(_OneInterval(bars), "TEST", judged.session,
+    # Stand on the session AFTER the wide period, so the wide period is the one
+    # in force - see `_rank`. The very wide period that follows it is still in
+    # `bars`, which is the lookahead this asserts against.
+    asked_as_of = bars[-1].session
+    rank = range_ranks(_OneInterval(bars), "TEST", asked_as_of,
                        lookback=RANGE_LOOKBACK).get("1d")
     assert rank == 1.0
 

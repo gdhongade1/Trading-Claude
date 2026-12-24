@@ -106,14 +106,21 @@ def test_an_interval_with_no_bars_at_all_yields_nones_rather_than_raising():
 
 def test_the_window_order_is_preserved():
     """Positional: the chart zips these against the candles by index, so a
-    reversed or offset series would mislabel every bar rather than fail."""
+    reversed or offset series would mislabel every bar rather than fail.
+
+    The daily CPR at bar k is the CPR of bar k-1 - the PREVIOUS session's,
+    which is what a CPR is. This used to assert `cpr_from(b)`, bar k's own,
+    which was the circularity in `last_completed`'s DAILY branch; the off-by-
+    one that fix introduced here is exactly what this test is shaped to catch.
+    """
     daily = _days(40)
     cache = _Cache({DAILY: daily, WEEKLY: daily, MONTHLY: daily})
     window = daily[-10:]
+    base = len(daily) - len(window)
     got = levels.level_series(cache, "TEST", window)
     assert len(got[DAILY]) == len(window)
-    for k, b in enumerate(window):
-        assert _agree(got[DAILY][k], cpr_from(b)), k
+    for k in range(len(window)):
+        assert _agree(got[DAILY][k], cpr_from(daily[base + k - 1])), k
 
 
 # --- the same assertion against the real cache -------------------------- #
@@ -201,44 +208,47 @@ def test_the_charts_right_edge_is_the_boards_row(world):
 # --- the defect this made visible ---------------------------------------- #
 
 @pytest.mark.parity
-def test_the_daily_cpr_is_derived_from_the_day_it_judges(world):
-    """A defect, asserted so it cannot change silently - not an endorsement.
+def test_the_daily_cpr_comes_from_the_session_before_the_one_it_judges(world):
+    """The fix for a defect this file used to assert in the opposite direction.
 
-    `last_completed` short-circuits for DAILY and counts the as-of day itself,
-    so the daily CPR in force on day D comes from D's OWN bar. The algebra
-    that follows: TC = (H + L + 4C)/6, so
+    `last_completed`'s DAILY branch ignored `include_current_period` and always
+    returned the as-of day's own bar, so the daily CPR in force on day D was
+    derived from D itself. With TC = (H + L + 4C)/6 that made
 
         close > TC  <=>  6C > H + L + 4C  <=>  C > (H + L)/2
 
-    which makes "closed above the daily CPR" mean "closed in the upper half of
-    its own range". Measured identical on 60 of 60 F&O symbols, both claims.
+    so "closed above the daily CPR" on the daily board meant "closed in the
+    upper half of its own range" - a property of one candle's shape, not a
+    level. It flipped almost every session, so freshness dating re-fired
+    constantly: 6 of the 14 names on `d_bull_full` for 2026-12-21 were there
+    only because of it, including KOTAKBANK, which had been above every real
+    level since 2026-08-24.
 
-    Recorded here because the chart will show it - the daily band hugs every
-    candle - and a reader who spots that needs to find this rather than
-    conclude the chart is broken. Fixing it changes what `d_bull_full` and
-    `d_bear_full` mean and belongs in its own change.
+    Both halves are asserted, because only checking the identity would pass
+    on any symbol whose close happens to sit the same side of both numbers.
     """
     cache, symbols = world
-    circular = midpoint = checked = 0
+    from_prior = not_midpoint = checked = 0
     for symbol in symbols[:40]:
         bars = cache.read(symbol, DAILY)
-        if not bars:
+        if len(bars) < 2:
             continue
-        last = bars[-1]
+        last, prior = bars[-1], bars[-2]
         in_force = levels.cprs_in_force(cache, symbol, last.session).get(DAILY)
         if in_force is None:
             continue
         checked += 1
-        if abs(in_force.tc - cpr_from(last).tc) < 1e-9:
-            circular += 1
-        if ((last.close > in_force.tc)
-                == (last.close > (last.high + last.low) / 2)):
-            midpoint += 1
+        if abs(in_force.tc - cpr_from(prior).tc) < 1e-9:
+            from_prior += 1
+        if abs(in_force.tc - cpr_from(last).tc) >= 1e-9:
+            not_midpoint += 1
     assert checked > 0
-    assert circular == checked, \
-        "the daily CPR stopped being derived from its own bar - if that was " \
-        "deliberate, this test and levels.py's docstring both need updating"
-    assert midpoint == checked
+    assert from_prior == checked, \
+        "the daily CPR in force on a session must come from the session " \
+        "BEFORE it - that is what a CPR is"
+    assert not_midpoint == checked, \
+        "the daily CPR is derived from the very bar being judged against " \
+        "it, which makes the condition circular - see this docstring"
 
 
 # --- the endpoint's refusals --------------------------------------------- #

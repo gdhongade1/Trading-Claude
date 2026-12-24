@@ -14,33 +14,39 @@ week's and mid-month the monthly levels are last month's. That is what makes
 them tradeable rather than hindsight — a level derived from the very period
 you are trading is not a level, it is a summary.
 
-### The daily CPR does NOT follow that rule, and it is a known defect
+The daily CPR follows that rule too — **now.** It did not for a long time, and
+the way it failed is worth keeping, because the symptom pointed anywhere but
+at the cause.
 
-This docstring used to claim "today the daily levels are yesterday's". That is
-false, and the measurement is in `test_chart.py`. `last_completed` short
--circuits for DAILY —
+`last_completed`'s DAILY branch short-circuited before it ever reached
+`include_current_period`:
 
     if interval == DAILY:
-        usable = [b for b in bars if b.session <= as_of]
+        usable = [b for b in bars if b.session <= as_of]      # <= , not <
 
-— so it never reaches `period_key` or `include_current_period` at all, and the
-daily CPR in force on day D is derived from day D's OWN bar. Checked on 60 F&O
-symbols: identical to `cpr_from(that day's bar)` in 60 of 60 cases.
-
-The consequence is algebraic. `TC = (H + L + 4C)/6`, so
+so the daily CPR in force on day D came from day D's OWN bar. The consequence
+is algebraic. `TC = (H + L + 4C)/6`, so
 
     close > TC   ⟺   6C > H + L + 4C   ⟺   C > (H + L)/2
 
-"Closed above the daily CPR" is therefore not a level test. It is "the candle
-closed in the upper half of its own range" — verified equivalent on the same
-60 symbols, 60 of 60. It affects `d_bull_full`/`d_bear_full`, and the hourly
-pair differently again, since intraday that same-day bar is still forming.
+"Closed above the daily CPR" was therefore not a level test at all. It was
+"the candle closed in the upper half of its own range" — a property of one
+candle's SHAPE. Measured identical on 12 of 12 sessions for KOTAKBANK and
+60 of 60 F&O symbols.
 
-**Left as it is, deliberately, and recorded rather than quietly fixed.**
-Changing it changes what those scanners mean and needs its own decision.
-`level_series` below reproduces the behaviour exactly, defect included,
-because a chart that drew the "correct" level would explain a row with a
-picture of something the scanner never tested.
+**How it surfaced.** Not as a wrong level — as a scanner that would not stop
+listing the same names. The condition flipped almost every session, so
+`fresh_sessions=0` dating saw a brand-new crossing constantly: of the 14 names
+on `d_bull_full` for 2026-12-21, **6 were there only because of this**,
+including KOTAKBANK, which had been above every real level since 2026-08-24.
+The hourly board had it worse in a different way — intraday that same-day bar
+is still forming, so the level came from an unfinished candle.
+
+Fixed in `cprscan.indicator.last_completed` by honouring the flag the
+docstring already promised, which also corrected CPR's own swing scanners and
+`stack_backtest`. `_step` below mirrors the new rule, and
+`test_chart.py::test_the_daily_cpr_comes_from_the_session_before_the_one_it_judges`
+asserts the direction so it cannot silently go back.
 
 ### Moving averages
 
@@ -196,11 +202,14 @@ def _step(src: list, interval: str, window: list) -> list[Cpr | None]:
     for bar in window:
         as_of = bar.session
         if interval == DAILY:
-            # Mirrors `last_completed`'s DAILY short-circuit, which counts the
-            # as-of day ITSELF. See the defect recorded in the module
-            # docstring - reproduced here on purpose, not inherited by
-            # accident.
-            while j < len(src) and src[j].session <= as_of:
+            # STRICTLY before the as-of day, mirroring `last_completed` with
+            # include_current_period=False. It used to be `<=`, matching that
+            # function's old DAILY short-circuit; when the circularity there
+            # was fixed this had to move with it, and the test that caught it
+            # is `test_the_series_matches_a_per_bar_lookup_on_hand_built_bars`
+            # - a chart drawing a different daily CPR from the scanner beside
+            # it is the one failure this whole module exists to prevent.
+            while j < len(src) and src[j].session < as_of:
                 held = src[j]
                 j += 1
         else:
