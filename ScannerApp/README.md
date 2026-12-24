@@ -106,13 +106,75 @@ IST, market days only. Configured in `backend/config/settings.yaml`.
 
 | timeframe | fires | closed scanners read | forming scanners read |
 |---|---|---|---|
-| hourly | 10:10, 11:10, 12:10, 13:10, 14:10, 15:05 | the previous hour | the current hour |
-| daily | 15:00 | yesterday | today |
-| weekly | Friday 12:00 | last week | this week |
+| hourly | **:10 and :18**, 10 through 14, plus 15:05 | see below | see below |
+| daily | 15:00 | yesterday — see the note below | — |
+| weekly | Friday 12:00 | last week | — |
 | forex | every `forex.every_minutes`, Mon-Sat | the previous candle | — |
 
 A tick on a holiday finds no bar for the current period and is recorded as
 `no_new_data`. It does **not** scan the last session and present it as today's.
+
+### Two hourly ticks, doing different jobs
+
+Hourly candles are stamped with the START of their period and close at **:15**.
+The board is scanned twice per candle, and the pair is deliberate:
+
+| tick | forming bar | preview? | closed scanners judge |
+|---|---|---|---|
+| **:10** | 92% complete | **yes** — the heads-up | the bar that closed at :15 of the *previous* hour, 55 min old |
+| **:18** | 5% complete | no, refused | **the bar that just closed**, 3 min old |
+
+The `:10` tick exists for the preview and nothing else. Five minutes before a
+close, the newest *completed* candle is 55 minutes old — so without a
+forming-bar scanner, firing early buys nothing at all. That is exactly what
+happened for one day when the `*_atc` scanners were removed and the schedule
+was left behind them; the run log shows it plainly:
+
+```
+12-22  12:10  about_to_close: "11:15 (forming)"   ← the preview
+              closed:         "10:15 (closed)"
+12-23  11:10  closed:         "09:15 (closed)"    ← preview gone, 55 min stale
+```
+
+The `:18` tick is three minutes after the close because that is when the data
+is there. Measured on 2026-12-23: at **12:16:10** only 483 of 497 symbols had
+the candle that closed at 12:15; by **12:18:06**, 496 of 497. Firing at :16
+would scan a partial universe.
+
+**The hazard the pair creates, and the guard for it.** At `:18` a forming bar
+also exists — the next candle, three minutes old. Previewing that is
+previewing noise. `scan.forming_min_progress` (0.75) is how far through its
+period a forming bar must be before an `ABOUT_TO_CLOSE` scanner will read it;
+`session.choose` returns no bar below it, which yields no view, which yields
+an empty panel rather than a wrong one. Verified end to end on live data:
+
+```
+13:10  bars {about_to_close: 12:15 (forming), closed: 11:15 (closed)}
+       h_bull_full 8   h_bull_full_atc 8    h_bear_full_atc 30
+13:18  bars {closed: 12:15 (closed)}
+       h_bull_full 12  h_bull_full_atc 0    h_bear_full_atc 0
+```
+
+**A preview is not a signal.** The condition can still be false by the close —
+that is what "about to" means. Measured against the confirming tick on
+2026-12-23: of the names previewed at 12:10, **41 of 41** held; at 13:10,
+**29 of 38**. It also cannot see a name that crosses in the final five minutes
+(13 and 31 of them, those two hours). The UI keeps the two apart with the
+amber **FORMING BAR** pill on the panel and `(forming)` on every row, and
+`session.choose` will not substitute one kind of bar for the other.
+
+Only `h_bull_full` / `h_bear_full` have previews. A twin for every hourly
+scanner would roughly double a board that was just deliberately cut back;
+`test_exactly_two_scanners_read_a_forming_bar` pins the count so a third is a
+decision rather than a drift.
+
+### The daily tick is known to be mistimed
+
+`15:00`, against a 15:30 close. Every daily scanner is closed-mode and there
+is no daily preview twin, so this tick judges **yesterday** — the run on
+2026-12-22 at 15:00 reported `"2026-12-21 (closed)"`. Moving it to `15:33`
+would judge the day that just closed. Left alone because it has not been
+asked for, not because it is right.
 
 The forex board fires on an interval cadence rather than clock times, because it
 has no session to fire relative to. `mon-sat` because the forex week runs to
@@ -462,7 +524,7 @@ returns: open the URL, copy the symbol to the clipboard, and say so.
 
 ```bash
 cd ScannerApp/backend
-python3 -m pytest -q                 # 418, no network, frozen clock
+python3 -m pytest -q                 # 428, no network, frozen clock
 python3 -m pytest -m parity -q       # 15, against the real cache (~1m45)
 
 cd ../frontend && npm run build      # typecheck + bundle
@@ -562,20 +624,22 @@ visible instead of silent.
 
 ## What is built
 
-**33 scanners** across four boards: twelve hourly, ten daily, nine weekly and
-two on forex — counting the Dow reversals, swing-high breakouts and LL CRC
+**35 scanners** across four boards: fourteen hourly, ten daily, nine weekly
+and two on forex — counting the Dow reversals, swing-high breakouts and LL CRC
 lists that sit on those boards.
 
 The three NSE boards scan the **union of the offered universes — 497 symbols**
 — and the UI filters rows to All / F&O / Nifty 50 / 100 / 200 / 500 without
 rescanning. See "Filtering by universe" below.
 
-**The hourly board: twelve scanners.**
+**The hourly board: fourteen scanners.**
 
 | id | side | conditions |
 |---|---|---|
 | `h_bull_full` | long | above daily + weekly + monthly CPR, above 20/50/200 SMA |
 | `h_bear_full` | short | the mirror |
+| `h_bull_full_atc` | long | the same conditions on the candle still forming — the :10 preview |
+| `h_bear_full_atc` | short | the mirror |
 | `h_bull_below200` | long | above 20 + 50 SMA, below the 200 |
 | `h_bear_above200` | short | below 20 + 50 SMA, above the 200 |
 | `h_bull_above20_weekly` | long | above the 20 SMA and the **weekly CPR**, below 50 and 200 |
@@ -673,7 +737,7 @@ Three readings were listed on every board and have been removed on request:
 
 | removed | what it asked |
 |---|---|
-| `*_full_atc` | the full stack read off the **forming** candle — "about to close above everything" |
+| `*_full_atc` | the full stack read off the **forming** candle — "about to close above everything". **The hourly pair has since been restored**: removing it left the `:10` tick with no job and every hourly result 55 minutes stale. See *Two hourly ticks*. The daily and weekly ones stayed removed. |
 | `*_undermonth` / `*_overmonth` | above daily + weekly CPR and all SMAs, **short of** the monthly |
 | `*_llcrc_armed`, `*_llcrc_full`, `*_llcrc_full_armed` | the retest awaiting its close, and the two stack-gated reclaim variants |
 

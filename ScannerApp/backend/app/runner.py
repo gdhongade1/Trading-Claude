@@ -204,12 +204,17 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                  swing_strength: int | None = None,
                  want_llcrc: bool = False,
                  want_prior: bool = False,
-                 rank_intervals: tuple[str, ...] = ()) -> None:
+                 rank_intervals: tuple[str, ...] = (),
+                 min_progress: float = 0.0) -> None:
     """Build one view per mode and test every scanner against its own mode.
 
     Two scanners differing only in mode (`h_bull_full` and `h_bull_full_atc`)
     must each get their own bar, never a shared one — that substitution is
     exactly what `session.choose` refuses to make.
+
+    `min_progress` reaches only the ABOUT_TO_CLOSE view: a forming bar too
+    early in its period yields None there and the preview panels come back
+    empty, while the closed-mode view beside it is unaffected.
     """
     # Once per symbol, not once per mode. The Dow structure is keyed by session
     # and the swing highs by bar timestamp; neither depends on which bar is
@@ -226,7 +231,8 @@ def _scan_symbol(out: ScanRun, symbol: str, reader: TickReader, scanners,
                            swing_highs=swings, reclaims=reclaims,
                            with_prior_session=want_prior,
                            rank_intervals=rank_intervals,
-                           market=board.market)
+                           market=board.market,
+                           min_progress=min_progress if mode.forming else 0.0)
         for mode in modes
     }
     built = [v for v in views.values() if v is not None]
@@ -306,7 +312,8 @@ def _dating(board_id: str, scanners: tuple, override: int | None
 
 def run(board, cache, symbols: list[str], now: datetime, *,
         fetch_live: bool = True, sma_periods: tuple[int, ...] | None = None,
-        fresh_sessions: int | None = None) -> ScanRun:
+        fresh_sessions: int | None = None,
+        min_progress: float = 0.0) -> ScanRun:
     """Fire every scanner on `board`. Never raises.
 
     `board` carries the market whose session decides when a bar has closed, the
@@ -317,6 +324,11 @@ def run(board, cache, symbols: list[str], now: datetime, *,
     means "each scanner decides", which is what a tick wants. The parity suite
     passes -1 so both it and the CPR CLI run undated and the comparison stays
     about bars, averages and CPRs.
+
+    `min_progress` is how far through its period a forming bar must be before
+    an ABOUT_TO_CLOSE scanner will read it - `scan.forming_min_progress` in
+    settings. It exists because the hourly board is now scanned twice an hour,
+    and only the earlier of the two ticks is near a close. 0.0 disables it.
     """
     out = ScanRun(timeframe=board.id, fired_at=now)
     scanners = registry.for_timeframe(board.id)
@@ -406,7 +418,7 @@ def run(board, cache, symbols: list[str], now: datetime, *,
     for symbol in symbols:
         _scan_symbol(out, symbol, reader, scanners, modes, board, now,
                      periods, dow_sides, swing_strength, want_llcrc,
-                     want_prior, rank_intervals)
+                     want_prior, rank_intervals, min_progress)
 
     _warn_about_the_universe(out, len(symbols), periods)
 

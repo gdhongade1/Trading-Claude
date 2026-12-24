@@ -44,11 +44,30 @@ session:
   timezone: Asia/Kolkata
 
 schedule:
-  # Clock times, IST, market days only. These deliberately fire BEFORE each
-  # candle closes, which is what the "about to close" scanners need. The
-  # "closes above" scanners read the previous, completed candle at the same
-  # tick - see session.py.
-  hourly: ["10:10", "11:10", "12:10", "13:10", "14:10", "15:05"]
+  # Clock times, IST, market days only. TWO ticks per hourly candle, and they
+  # do different jobs. Hourly bars are stamped with the START of their period
+  # and close at :15.
+  #
+  #   :10  five minutes BEFORE the close. The "about to close" scanners read
+  #        the forming candle here - the heads-up, so there is time to be
+  #        ready. Every closed-mode scanner at this tick is still reporting
+  #        the bar that closed at :15 of the PREVIOUS hour, i.e. 55 minutes
+  #        old, which is the cost of firing early and the reason for :18.
+  #   :18  three minutes AFTER the close, so the just-closed candle is the
+  #        one judged. Measured on 2026-12-23: at 12:16:10 only 483 of 497
+  #        symbols had the bar that closed at 12:15; by 12:18:06, 496 of 497.
+  #        Earlier than :18 and the scan runs on a partial universe.
+  #
+  # At the :18 tick the next candle is only three minutes old, so a preview
+  # there would be noise. `scan.forming_min_progress` is what stops it.
+  hourly: ["10:10", "10:18", "11:10", "11:18", "12:10", "12:18",
+           "13:10", "13:18", "14:10", "14:18", "15:05"]
+  # UNCHANGED, and known to be wrong - left alone because it was not asked
+  # for, not because it is right. The session closes at 15:30, every daily
+  # scanner is closed-mode, and there is no daily "about to close" twin to
+  # justify firing early. So this tick judges YESTERDAY: verified in the run
+  # log, the tick on 2026-12-22 at 15:00 reported "2026-12-21 (closed)".
+  # Moving it to 15:33 would judge the day that just closed. One line.
   daily: ["15:00"]
   weekly:
     day: fri
@@ -94,9 +113,21 @@ scan:
   cluster_pct: 3.0
   # Narrow CPR: width below this % of close.
   max_width_pct: 0.15
-  # How close counts as "about to close above" - the forming bar must be
-  # within this % of the barrier, on the right side of it.
+  # UNIMPLEMENTED. Described a proximity filter - "the forming bar must be
+  # within this % of the barrier" - that was never written; nothing reads
+  # this key. Kept so an existing settings.yaml does not fail to load, and
+  # labelled so it is not mistaken for the one below, which is a different
+  # quantity entirely.
   about_to_close_pct: 0.5
+  # How far through its period a forming bar must be before an "about to
+  # close" scanner will read it, as a fraction. The hourly board is scanned
+  # twice per candle - at :10, five minutes before the close, and at :18,
+  # just after it - and at the second tick the NEXT candle is three minutes
+  # old. Previewing that would be previewing noise, so 0.75 (45 minutes of a
+  # 60-minute bar) admits the :10 tick and refuses the :18 one. A bar that
+  # fails this yields no view at all, so the preview panels come back empty
+  # rather than wrong. Set to 0 to disable.
+  forming_min_progress: 0.75
 
 store:
   path: data/scans.db

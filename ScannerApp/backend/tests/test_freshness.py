@@ -232,7 +232,10 @@ def test_every_scanner_is_either_dated_or_deliberately_not():
         if s.fresh_sessions >= 0:
             assert not (s.is_structural or s.is_dow or s.swing_breakout
                         or s.llcrc), s.id
-    assert len(dated) == 18, "18 directional CPR/SMA scanners across four boards"
+    # 18 closed-mode + the 2 hourly forming-bar previews, which are dated on
+    # the same terms as the twins they preview: a preview of a name that has
+    # been above the stack all day is not a heads-up.
+    assert len(dated) == 20, "20 directional CPR/SMA scanners across four boards"
 
 
 @pytest.mark.parametrize("timeframe", [HOURLY, DAILY, WEEKLY, "forex"])

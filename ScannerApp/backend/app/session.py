@@ -240,16 +240,45 @@ def forming_bar(bars: list, interval: str, now: datetime,
     return split(bars, interval, now, market)[1]
 
 
+def period_progress(ts: datetime, interval: str, now: datetime,
+                    market: Market = NSE) -> float:
+    """How far through its period the bar stamped `ts` is, as 0.0 - 1.0.
+
+    Bars are stamped with the START of their period, so the span is simply
+    `ts -> bar_end(ts)`. Clamped at both ends: a bar that has run past its own
+    close reports 1.0 rather than more, and a stray future stamp reports 0.0
+    rather than a negative.
+    """
+    end = bar_end(ts, interval, market)
+    span = (end - ts).total_seconds()
+    if span <= 0:                       # not a span this module models
+        return 1.0
+    elapsed = (now.astimezone(IST) - ts).total_seconds()
+    return max(0.0, min(1.0, elapsed / span))
+
+
 def choose(bars: list, interval: str, now: datetime, forming: bool,
-           market: Market = NSE):
+           market: Market = NSE, min_progress: float = 0.0):
     """(bar, BarChoice) for the mode a scanner asked for.
 
     Returns `(None, ...)` rather than falling back to the other kind. A scanner
     that wants a forming bar at 16:00, when nothing is forming, has no answer —
     and substituting the completed bar would silently turn an 'about to close'
     list into a 'closed' one.
+
+    `min_progress` is the same refusal for a bar that exists but is too young
+    to mean anything. "About to close above the weekly TC" is a claim about a
+    candle near its end; three minutes into a sixty-minute bar it is a claim
+    about noise. The hourly board is scanned twice an hour - once five minutes
+    BEFORE the close for the preview and once just after it for the
+    confirmation - and without this the second tick would publish a preview of
+    a bar that had barely started. 0.0, the default, disables the check, which
+    is what every closed-mode caller wants.
     """
     done, live = split(bars, interval, now, market)
     bar = live if forming else (done[-1] if done else None)
+    if (bar is not None and forming and min_progress > 0.0
+            and period_progress(bar.ts, interval, now, market) < min_progress):
+        bar = None
     return bar, BarChoice(bar_ts=bar.ts if bar else None,
                           complete=not forming, interval=interval)

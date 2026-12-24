@@ -565,3 +565,79 @@ def test_a_daily_series_that_reaches_today_warns_about_no_such_thing():
                      sma_periods=(3,))
     assert not any("empty by construction" in w for w in out.warnings), \
         out.warnings
+
+
+# --- the two hourly ticks do different jobs ---------------------------------- #
+#
+# Hourly candles close at :15 and the board is scanned twice per candle:
+#
+#   :10  five minutes BEFORE the close - the preview, which is the only reason
+#        to fire early at all.
+#   :18  three minutes AFTER it - so the closed-mode scanners judge the candle
+#        that just closed instead of one 55 minutes old.
+#
+# The hazard is that the second tick also finds a forming bar - three minutes
+# old - and would publish a preview of it. `min_progress` refuses that, and
+# these assert both halves against the runner rather than against `choose`.
+
+def test_the_preview_tick_reports_both_a_preview_and_a_closed_bar():
+    hourly = _hourly_day(FRIDAY, [100, 101, 102, 103, 104])
+    cache = _cache(hourly, _daily(10, 100.0))
+    now = at(FRIDAY, 13, 10)                   # 12:15 bar closes at 13:15
+
+    out = ScanRun(timeframe=HOURLY, fired_at=now)
+    runner._scan_symbol(out, "TEST", TickReader(cache), (),
+                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, board(HOURLY),
+                        now, (), min_progress=0.75)
+
+    assert out.bar_labels["about_to_close"] == "2026-12-18 12:15 (forming)"
+    assert out.bar_labels["closed"] == "2026-12-18 11:15 (closed)"
+
+
+def test_the_confirmation_tick_reports_no_preview_at_all():
+    """The closed label moves on by one candle - that is what the tick is for
+    - and the preview disappears rather than showing a three-minute-old bar.
+    """
+    hourly = _hourly_day(FRIDAY, [100, 101, 102, 103, 104])
+    cache = _cache(hourly, _daily(10, 100.0))
+    now = at(FRIDAY, 13, 18)                   # 13:15 bar is 3 minutes old
+
+    out = ScanRun(timeframe=HOURLY, fired_at=now)
+    runner._scan_symbol(out, "TEST", TickReader(cache), (),
+                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, board(HOURLY),
+                        now, (), min_progress=0.75)
+
+    assert out.bar_labels["closed"] == "2026-12-18 12:15 (closed)"
+    assert "about_to_close" not in out.bar_labels
+
+
+def test_without_the_gate_the_confirmation_tick_would_publish_noise():
+    """The failure this guard exists to prevent, asserted directly: the same
+    call with no gate hands the 13:15 bar - three minutes of trading - to an
+    'about to close' scanner."""
+    hourly = _hourly_day(FRIDAY, [100, 101, 102, 103, 104])
+    cache = _cache(hourly, _daily(10, 100.0))
+    now = at(FRIDAY, 13, 18)
+
+    out = ScanRun(timeframe=HOURLY, fired_at=now)
+    runner._scan_symbol(out, "TEST", TickReader(cache), (),
+                        {Mode.CLOSED, Mode.ABOUT_TO_CLOSE}, board(HOURLY),
+                        now, ())            # min_progress defaults to 0.0
+
+    assert out.bar_labels["about_to_close"] == "2026-12-18 13:15 (forming)"
+
+
+def test_the_gate_never_reaches_the_closed_view():
+    """A gate that leaked into CLOSED would empty every panel on the board, so
+    the closed label must be identical with and without it."""
+    hourly = _hourly_day(FRIDAY, [100, 101, 102, 103, 104])
+    cache = _cache(hourly, _daily(10, 100.0))
+    now = at(FRIDAY, 13, 18)
+
+    labels = []
+    for gate in (0.0, 0.75, 1.0):
+        out = ScanRun(timeframe=HOURLY, fired_at=now)
+        runner._scan_symbol(out, "TEST", TickReader(cache), (), {Mode.CLOSED},
+                            board(HOURLY), now, (), min_progress=gate)
+        labels.append(out.bar_labels["closed"])
+    assert labels == ["2026-12-18 12:15 (closed)"] * 3

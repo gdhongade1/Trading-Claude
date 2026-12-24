@@ -22,6 +22,7 @@ from app.session import (
     bar_is_complete,
     choose,
     forming_bar,
+    period_progress,
     is_trading_day,
     last_complete_bar,
     split,
@@ -174,6 +175,70 @@ def test_choose_never_substitutes_one_mode_for_the_other(hourly_session):
 def test_choose_before_the_open_has_no_completed_bar(hourly_session):
     b, _ = choose(hourly_session, HOURLY, at(FRIDAY, 9, 20), forming=False)
     assert b is None
+
+
+# --- the maturity gate on a forming bar -------------------------------------- #
+#
+# The hourly board is scanned TWICE per candle: at :10, five minutes before the
+# close, for the preview; and at :18, just after it, so the closed-mode
+# scanners judge the bar that has actually closed rather than one 55 minutes
+# old. At that second tick the NEXT candle is three minutes old, and a preview
+# of it would be a preview of noise. `min_progress` is what refuses it.
+
+def test_progress_is_the_fraction_of_the_period_elapsed(hourly_session):
+    ts = hourly_session[2].ts                      # the 11:15 bar
+    assert period_progress(ts, HOURLY, at(FRIDAY, 11, 15)) == 0.0
+    assert period_progress(ts, HOURLY, at(FRIDAY, 11, 45)) == pytest.approx(0.5)
+    assert period_progress(ts, HOURLY, at(FRIDAY, 12, 10)) == pytest.approx(
+        55 / 60, abs=1e-6)
+
+
+def test_progress_is_clamped_at_both_ends(hourly_session):
+    """A bar read long after its close reports 1.0, not more; a stray future
+    stamp reports 0.0, not a negative. Either would make a threshold
+    comparison mean the opposite of what it says."""
+    ts = hourly_session[2].ts
+    assert period_progress(ts, HOURLY, at(FRIDAY, 15, 0)) == 1.0
+    assert period_progress(ts, HOURLY, at(FRIDAY, 9, 30)) == 0.0
+
+
+def test_the_ten_past_tick_gets_its_preview(hourly_session):
+    """Five minutes before the close, 55/60 of the candle exists. This is the
+    whole point of firing early, so it must not be gated out."""
+    b, pick = choose(hourly_session, HOURLY, at(FRIDAY, 12, 10), forming=True,
+                     min_progress=0.75)
+    assert b is not None
+    # Stamped with the period's START, so the candle closing at 12:15 is the
+    # 11:15 one. This is the bar the 12:10 tick is previewing.
+    assert b.ts.hour == 11
+    assert not pick.complete
+
+
+def test_the_eighteen_past_tick_gets_no_preview(hourly_session):
+    """Three minutes into the next candle. The bar EXISTS - this is not the
+    'nothing is forming' case - and it is refused anyway, because 5% of a
+    candle cannot support a claim about where it will close."""
+    b, pick = choose(hourly_session, HOURLY, at(FRIDAY, 12, 18), forming=True,
+                     min_progress=0.75)
+    assert b is None
+    assert pick.bar_ts is None
+    # Without the gate the same call returns that three-minute-old bar, which
+    # is exactly what would have been published.
+    ungated, _ = choose(hourly_session, HOURLY, at(FRIDAY, 12, 18),
+                        forming=True)
+    assert ungated is not None and ungated.ts.hour == 12
+
+
+def test_the_gate_is_off_by_default_and_never_touches_closed_mode(
+        hourly_session):
+    """Every closed-mode caller passes nothing, so the default must be inert.
+    A gate that leaked into CLOSED would empty every panel on the board."""
+    assert choose(hourly_session, HOURLY, at(FRIDAY, 12, 18),
+                  forming=True)[0] is not None
+    for progress in (0.0, 0.75, 1.0):
+        b, _ = choose(hourly_session, HOURLY, at(FRIDAY, 12, 18),
+                      forming=False, min_progress=progress)
+        assert b is not None and b.ts.hour == 11
 
 
 # --- trading days ----------------------------------------------------------- #

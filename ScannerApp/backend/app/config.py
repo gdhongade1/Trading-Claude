@@ -140,7 +140,13 @@ class Settings:
     sma_periods: tuple[int, ...] = (20, 50, 200)
     cluster_pct: float = 3.0
     max_width_pct: float = 0.15
+    # Unimplemented, and kept only so an existing settings.yaml still loads -
+    # see the note in settings.yaml. Nothing reads it.
     about_to_close_pct: float = 0.5
+    # How far through its period a forming bar must be before an
+    # ABOUT_TO_CLOSE scanner reads it. Reaches `session.choose` through
+    # `runner.run(min_progress=)`.
+    forming_min_progress: float = 0.75
     store_path: Path = PROJECT_ROOT / "data" / "scans.db"
     keep_days: int = 180
     schedule: Schedule = field(default_factory=Schedule)
@@ -189,6 +195,7 @@ def load(path: Path | None = None) -> Settings:
         cluster_pct=float(scan.get("cluster_pct", 3.0)),
         max_width_pct=float(scan.get("max_width_pct", 0.15)),
         about_to_close_pct=float(scan.get("about_to_close_pct", 0.5)),
+        forming_min_progress=float(scan.get("forming_min_progress", 0.75)),
         store_path=resolve(store.get("path", "data/scans.db")),
         keep_days=int(store.get("keep_days", 180)),
         schedule=Schedule(

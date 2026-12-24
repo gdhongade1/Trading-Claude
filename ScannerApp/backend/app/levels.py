@@ -406,17 +406,25 @@ def build(symbol: str, cache, timeframe: str, now, *,
           reclaims: dict | None = None,
           with_prior_session: bool = False,
           rank_intervals: tuple[str, ...] = (),
-          market: Market = NSE) -> SymbolView | None:
+          market: Market = NSE,
+          min_progress: float = 0.0) -> SymbolView | None:
     """Everything one scanner needs, or None when the symbol cannot be tested.
 
     `now` is passed in rather than read from the clock so a tick is
     reproducible and testable against a frozen time.
+
+    `min_progress` only bites when `forming` is set: it is how far through its
+    period the forming bar must be before it is worth reading. See
+    `session.choose`. A bar that fails it yields None, which is the same
+    "cannot be tested" this function already returns for a symbol with no
+    history - so an immature preview produces an empty panel, not a wrong one.
     """
     bars = cache.read(symbol, timeframe)
     if not bars:
         return None
 
-    bar, choice = choose(bars, timeframe, now, forming=forming, market=market)
+    bar, choice = choose(bars, timeframe, now, forming=forming, market=market,
+                         min_progress=min_progress)
     if bar is None:
         return None
 

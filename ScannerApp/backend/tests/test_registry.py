@@ -504,24 +504,46 @@ def test_the_bearish_overmonth_mirrors_it():
                                    MONTHLY: HIGH_CPR}, smas=smas)) is None
 
 
-def test_no_board_reads_a_forming_bar_any_more():
-    """Every "about to close" panel was removed from all three boards, so the
-    whole registry now reads completed candles only. Worth pinning rather than
-    leaving implicit: `runner._scan_symbol` builds one view per distinct mode,
-    and this is what makes that one view instead of two.
+def test_exactly_two_scanners_read_a_forming_bar():
+    """The hourly full-stack preview pair, and nothing else.
 
-    The forming-bar machinery itself is untouched and still covered - by
-    `test_session.py::test_choose_forming_returns_the_forming_bar` and the
-    after-the-close case beside it, which are where that question belongs.
+    These exist to give the 10:10 / 11:10 / ... tick a job. Hourly candles
+    close at :15, so five minutes earlier every CLOSED scanner is still
+    reporting a bar 55 minutes old; without a forming-bar pair the early
+    firing buys nothing at all.
+
+    Pinned at TWO because the cost is a per-mode view in
+    `runner._scan_symbol` and a longer board - a twin for every hourly
+    scanner would roughly double a board that was just deliberately cut
+    back. If a third is ever wanted, that is a decision, so make it here.
     """
-    assert all(s.mode is Mode.CLOSED for s in SCANNERS)
-    assert not any(s.mode.forming for s in SCANNERS)
+    forming = {s.id for s in SCANNERS if s.mode.forming}
+    assert forming == {"h_bull_full_atc", "h_bear_full_atc"}
+    assert all(s.timeframe == HOURLY for s in SCANNERS if s.mode.forming)
+
+
+def test_each_preview_matches_its_closed_twin_condition_for_condition():
+    """A preview that tested something different from the scanner it previews
+    would be worse than no preview: you would be told to get ready for a
+    breakout that was never going to be reported."""
+    for atc_id, closed_id in (("h_bull_full_atc", "h_bull_full"),
+                              ("h_bear_full_atc", "h_bear_full")):
+        atc, closed = BY_ID[atc_id], BY_ID[closed_id]
+        assert atc.mode is Mode.ABOUT_TO_CLOSE
+        assert closed.mode is Mode.CLOSED
+        for field in ("timeframe", "side", "above_cprs", "below_cprs",
+                      "short_of_cprs", "above_smas", "below_smas",
+                      "narrow_cpr", "squeeze_cpr", "swing_breakout",
+                      "llcrc", "fresh_sessions"):
+            assert getattr(atc, field) == getattr(closed, field), \
+                f"{atc_id} and {closed_id} differ on {field}"
 
 
 def test_every_hourly_scanner_in_the_requested_list_is_present():
     """Read against the original list, so a missing line is visible."""
     expected = {
         "h_bull_full", "h_bear_full",               # above/below D+W+M + SMAs
+        "h_bull_full_atc", "h_bear_full_atc",       # the same two, previewed
         "h_bull_below200", "h_bear_above200",       # the band, upper rung
         "h_bull_above20_weekly",                    # the band, lower rung,
         "h_bear_below20_weekly",                    # gated on the weekly CPR
@@ -660,10 +682,17 @@ def test_the_two_boards_differ_only_where_they_are_meant_to():
     Asserted as an exact set difference, so a shape that drifts apart for any
     OTHER reason still fails.
     """
+    # CLOSED only. The hourly preview pair has, by design, exactly the
+    # conditions of `h_bull_full` / `h_bear_full` and differs from them in
+    # nothing but mode, so counting it would report a difference between the
+    # boards that is not a difference in what they ASK. That the twins really
+    # do match their originals is asserted by
+    # `test_each_preview_matches_its_closed_twin_condition_for_condition`.
     def shapes(tf):
         return {(s.side, s.mode, s.above_cprs, s.below_cprs, s.short_of_cprs,
                  s.above_smas, s.below_smas)
-                for s in for_timeframe(tf) if not s.is_structural}
+                for s in for_timeframe(tf)
+                if not s.is_structural and not s.mode.forming}
 
     hourly_only = shapes(HOURLY) - shapes(DAILY)
     daily_only = shapes(DAILY) - shapes(HOURLY)

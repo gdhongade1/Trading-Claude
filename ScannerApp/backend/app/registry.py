@@ -832,6 +832,39 @@ SCANNERS: tuple[Scanner, ...] = (
         label="Closed below daily, weekly and monthly CPR and below 20/50/200 SMA",
         below_cprs=ALL_CPRS, below_smas=STACK),
 
+    # --- 1b. the same two, on the candle still being built ---------------- #
+    #
+    # The point of the 10:10 / 11:10 / ... tick: a heads-up five minutes
+    # before the hourly candle closes, so there is time to be ready. Without
+    # a pair like this that early firing buys nothing - every other scanner
+    # reads a CLOSED bar, and five minutes before the close the newest closed
+    # bar is 55 minutes old. These two are the whole reason the schedule is
+    # not simply moved to just after the close.
+    #
+    # A preview is NOT a signal and the UI must not let them blur: the panel
+    # carries a "forming bar" pill, the row says "(forming)", and
+    # `session.choose` will not substitute one kind of bar for the other.
+    # The condition can still be false by 15:15 - that is what "about to"
+    # means.
+    #
+    # Only the full stack gets a twin. Every hourly scanner having one would
+    # roughly double the board, which is the thing that was just cut back.
+    Scanner(
+        id="h_bull_full_atc",
+        timeframe=HOURLY, side=Side.LONG, group=G_FULL,
+        mode=Mode.ABOUT_TO_CLOSE,
+        label="About to close above daily, weekly and monthly CPR and above "
+              "20/50/200 SMA",
+        above_cprs=ALL_CPRS, above_smas=STACK),
+
+    Scanner(
+        id="h_bear_full_atc",
+        timeframe=HOURLY, side=Side.SHORT, group=G_FULL,
+        mode=Mode.ABOUT_TO_CLOSE,
+        label="About to close below daily, weekly and monthly CPR and below "
+              "20/50/200 SMA",
+        below_cprs=ALL_CPRS, below_smas=STACK),
+
     # --- 2. the band: fast averages cleared, the slow one not ------------- #
     # Deliberately no CPR condition - the requested line asks only about the
     # averages. CPR's own `below_200` filter additionally requires the weekly

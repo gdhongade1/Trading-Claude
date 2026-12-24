@@ -178,7 +178,8 @@ class Service:
             cache, symbols = self._inputs(board)
             run = runner.run(board, cache, symbols, now,
                              fetch_live=fetch_live,
-                             sma_periods=self.settings.sma_periods)
+                             sma_periods=self.settings.sma_periods,
+                             min_progress=self.settings.forming_min_progress)
             run_id = self.store.save(run)
             result = TickResult(run_id=run_id, run=run)
             self._last[interval] = result
